@@ -1,58 +1,60 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef } from "react";
+import { createContext, useContext, useEffect, useRef, useSyncExternalStore } from "react";
+import { createUnsavedChangesStore, type UnsavedEntry } from "@/lib/session/unsavedChangesStore";
 
-type UnsavedEntry = {
-  isDirty: () => boolean;
-  requestExit: (action: () => void) => void;
-};
-
-type UnsavedChangesContextValue = {
-  register: (key: string, entry: UnsavedEntry) => () => void;
-  getEntry: (key: string) => UnsavedEntry | null;
-};
-
+type UnsavedChangesContextValue = ReturnType<typeof createUnsavedChangesStore>;
 const UnsavedChangesContext = createContext<UnsavedChangesContextValue | null>(null);
+const EMPTY_KEYS: readonly string[] = [];
+const emptySnapshot = () => EMPTY_KEYS;
+const emptySubscribe = () => () => {};
 
 export function UnsavedChangesProvider({ children }: { children: React.ReactNode }) {
-  const registryRef = useRef(new Map<string, UnsavedEntry>());
+  const storeRef = useRef<UnsavedChangesContextValue | null>(null);
+  if (storeRef.current === null) {
+    storeRef.current = createUnsavedChangesStore();
+  }
+  const store = storeRef.current;
 
-  const register = useCallback((key: string, entry: UnsavedEntry) => {
-    registryRef.current.set(key, entry);
-    return () => {
-      registryRef.current.delete(key);
+  useEffect(() => {
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      // Read every editor, including hidden tabs, at the moment of exit.
+      if (store.hasUnsavedChanges()) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
     };
-  }, []);
+    window.addEventListener("beforeunload", beforeUnload);
+    return () => window.removeEventListener("beforeunload", beforeUnload);
+  }, [store]);
 
-  const getEntry = useCallback((key: string) => {
-    return registryRef.current.get(key) ?? null;
-  }, []);
-
-  const value = useMemo(
-    () => ({
-      register,
-      getEntry
-    }),
-    [register, getEntry]
-  );
-
-  return (
-    <UnsavedChangesContext.Provider value={value}>
-      {children}
-    </UnsavedChangesContext.Provider>
-  );
+  return <UnsavedChangesContext.Provider value={store}>{children}</UnsavedChangesContext.Provider>;
 }
 
 export function useUnsavedChangesContext() {
   return useContext(UnsavedChangesContext);
 }
 
+export function useUnsavedChangesSummary() {
+  const store = useUnsavedChangesContext();
+  return useSyncExternalStore(
+    store?.subscribe ?? emptySubscribe,
+    store?.getSnapshot ?? emptySnapshot,
+    emptySnapshot
+  );
+}
+
 export function useUnsavedChangesRegistry(key: string, entry: UnsavedEntry) {
-  const ctx = useUnsavedChangesContext();
+  const store = useUnsavedChangesContext();
+  const currentEntry = useRef(entry);
+  currentEntry.current = entry;
+
+  useEffect(() => store?.register(key, {
+    isDirty: () => currentEntry.current.isDirty(),
+    requestExit: (action) => currentEntry.current.requestExit(action)
+  }), [store, key]);
+
   useEffect(() => {
-    if (!ctx) {
-      return;
-    }
-    return ctx.register(key, entry);
-  }, [ctx, entry, key]);
+    store?.refresh();
+  });
 }

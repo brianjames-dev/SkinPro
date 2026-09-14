@@ -21,10 +21,8 @@ const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
 const workerPath = require.resolve("pdfjs-dist/legacy/build/pdf.worker.mjs");
 pdfjs.GlobalWorkerOptions.workerSrc = pathToFileURL(workerPath).href;
 const pdfjsDir = path.dirname(require.resolve("pdfjs-dist/package.json"));
-const standardFontDataUrl = pathToFileURL(
-  path.join(pdfjsDir, "standard_fonts/")
-).href;
-const cMapUrl = pathToFileURL(path.join(pdfjsDir, "cmaps/")).href;
+const standardFontDataUrl = path.join(pdfjsDir, "standard_fonts/");
+const cMapUrl = path.join(pdfjsDir, "cmaps/");
 
 const pdfBuffer = await fs.promises.readFile(pdfPath);
 const pdf = await pdfjs.getDocument({
@@ -36,6 +34,10 @@ const pdf = await pdfjs.getDocument({
   useSystemFonts: true,
   disableFontFace: false
 }).promise;
+if (process.argv.includes("--preserve-pages") && pdf.numPages > 1) {
+  await fs.promises.writeFile(outputPath, pdfBuffer);
+  await pdf.destroy();
+} else {
 const page = await pdf.getPage(1);
 const viewport = page.getViewport({ scale: Number.isFinite(scale) ? scale : 2 });
 const canvas = createCanvas(viewport.width, viewport.height);
@@ -115,3 +117,6 @@ const outputCanvas = cropToContent
 const pngBuffer = outputCanvas.toBuffer("image/png");
 
 await fs.promises.writeFile(outputPath, pngBuffer);
+
+await pdf.destroy();
+}

@@ -1,12 +1,4 @@
-import { Suspense } from "react";
-import HomeView from "./home";
-
 export default function Home() {
-  return (
-    <main>
-      <Suspense fallback={null}>
-        <HomeView />
-      </Suspense>
-    </main>
-  );
+  // The persistent layout owns this view so navigation preserves open drafts.
+  return null;
 }

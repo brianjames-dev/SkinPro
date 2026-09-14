@@ -3,10 +3,10 @@ import os from "os";
 import path from "path";
 import { spawn } from "child_process";
 
-export const renderPdfToPng = async (
+const runPdfRenderer = async (
   pdfPath: string,
   scale = 3,
-  options: { cropToContent?: boolean } = {}
+  options: { cropToContent?: boolean; preservePages?: boolean } = {}
 ) => {
   const tempDir = await fs.promises.mkdtemp(
     path.join(os.tmpdir(), "skinpro-pdf-")
@@ -27,7 +27,8 @@ export const renderPdfToPng = async (
           pdfPath,
           `${scale}`,
           outputPath,
-          options.cropToContent ? "--crop-content" : ""
+          options.cropToContent ? "--crop-content" : "",
+          options.preservePages ? "--preserve-pages" : ""
         ].filter(Boolean),
         { stdio: ["ignore", "ignore", "pipe"] }
       );
@@ -48,4 +49,19 @@ export const renderPdfToPng = async (
   } finally {
     await fs.promises.rm(tempDir, { recursive: true, force: true });
   }
+};
+
+export const renderPdfToPng = (pdfPath: string, scale = 3, options: { cropToContent?: boolean } = {}) =>
+  runPdfRenderer(pdfPath, scale, options);
+
+/** Keep every page. Single-page prescriptions retain the familiar shareable image. */
+export const preparePrescriptionShareFile = async (pdfPath: string) => {
+  const buffer = await runPdfRenderer(pdfPath, 2, { preservePages: true });
+  if (buffer.subarray(0, 5).toString("ascii") === "%PDF-") {
+    return { buffer, contentType: "application/pdf", extension: "pdf" } as const;
+  }
+  if (buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
+    return { buffer, contentType: "image/png", extension: "png" } as const;
+  }
+  throw new Error("The prescription could not be prepared for download.");
 };

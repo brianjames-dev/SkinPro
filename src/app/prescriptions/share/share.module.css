@@ -99,3 +99,18 @@
     flex-wrap: wrap;
   }
 }
+
+.actionButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
+.pdfReady {
+  padding: 28px 16px;
+  border: 1px solid #e0d2bf;
+  border-radius: 12px;
+  background: #ffffff;
+  color: #5d5347;
+}

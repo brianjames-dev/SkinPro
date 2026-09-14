@@ -1,13 +1,16 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import styles from "./clients/clients.module.css";
 import Button from "./ui/Button";
 import ButtonLink from "./ui/ButtonLink";
 import Field from "./ui/Field";
 import Notice from "./ui/Notice";
 import { formatAddress } from "@/lib/format";
+import { onDataChanged } from "@/lib/clientEvents";
+import { useActivePanel } from "./ui/ActivePanel";
 
 type Client = {
   id: number;
@@ -35,43 +38,93 @@ export default function DashboardClients({
   rootTabs: React.ReactNode;
 }) {
   const router = useRouter();
+  const active = useActivePanel();
   const [allClients, setAllClients] = useState<Client[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedClientId, setSelectedClientId] = useState<number | null>(null);
-
-  const loadClients = async () => {
-    setLoading(true);
-    setError(null);
-
-    try {
-      const params = new URLSearchParams({ limit: "10000" });
-      const response = await fetch(`/api/clients?${params.toString()}`);
-      const data = (await response.json()) as ClientsResponse;
-
-      if (!response.ok) {
-        throw new Error(data.error ?? "Failed to load clients");
-      }
-
-      const nextClients = data.clients ?? [];
-      setAllClients(nextClients);
-      setSelectedClientId((prev) => {
-        if (!prev) {
-          return prev;
-        }
-        return nextClients.some((client) => client.id === prev) ? prev : null;
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unexpected error");
-    } finally {
-      setLoading(false);
-    }
-  };
+  const [revision, setRevision] = useState(0);
+  const loaded = useRef(false);
+  const previousQuery = useRef(searchQuery);
+  const scrolledSelection = useRef<number | null>(null);
+  const tooltipId = useId();
+  const tooltipRef = useRef<HTMLDivElement>(null);
+  const [cellTooltip, setCellTooltip] = useState<{
+    anchor: HTMLSpanElement;
+    value: string;
+  } | null>(null);
 
   useEffect(() => {
+    setCellTooltip(null);
+  }, [active, allClients, searchQuery]);
+
+  useLayoutEffect(() => {
+    if (!active || !cellTooltip) return;
+    const positionTooltip = () => {
+      const tooltip = tooltipRef.current;
+      if (!tooltip) return;
+      const anchor = cellTooltip.anchor.getBoundingClientRect();
+      const container = cellTooltip.anchor.closest("table")?.parentElement?.getBoundingClientRect();
+      if (!cellTooltip.anchor.isConnected || anchor.bottom <= 0 || anchor.top >= window.innerHeight ||
+        anchor.right <= 0 || anchor.left >= window.innerWidth ||
+        (container && (anchor.bottom <= container.top || anchor.top >= container.bottom ||
+          anchor.right <= container.left || anchor.left >= container.right))) {
+        setCellTooltip(null);
+        return;
+      }
+      const bounds = tooltip.getBoundingClientRect();
+      const inset = 12;
+      tooltip.style.left = `${Math.max(inset, Math.min(anchor.left, window.innerWidth - bounds.width - inset))}px`;
+      const below = anchor.bottom - 1;
+      const top = below + bounds.height <= window.innerHeight - inset
+        ? below
+        : anchor.top - bounds.height + 1;
+      tooltip.style.top = `${Math.max(inset, top)}px`;
+    };
+    const dismissTooltip = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setCellTooltip(null);
+    };
+    positionTooltip();
+    window.addEventListener("resize", positionTooltip);
+    window.addEventListener("scroll", positionTooltip, true);
+    window.addEventListener("keydown", dismissTooltip);
+    return () => {
+      window.removeEventListener("resize", positionTooltip);
+      window.removeEventListener("scroll", positionTooltip, true);
+      window.removeEventListener("keydown", dismissTooltip);
+    };
+  }, [active, cellTooltip]);
+
+  useEffect(() => onDataChanged(({ scope }) => {
+    if (scope === "clients") setRevision((value) => value + 1);
+  }), []);
+
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    const loadClients = async () => {
+      setLoading(!loaded.current);
+      try {
+        const response = await fetch("/api/clients?limit=10000", { signal: controller.signal });
+        const data = (await response.json()) as ClientsResponse;
+        if (!response.ok) throw new Error(data.error ?? "Failed to load clients");
+        if (controller.signal.aborted) return;
+        const nextClients = data.clients ?? [];
+        setAllClients(nextClients);
+        // Only a deleted client invalidates a selection during revalidation.
+        setSelectedClientId((id) => nextClients.some((client) => client.id === id) ? id : null);
+        loaded.current = true;
+        setError(null);
+      } catch (err) {
+        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "Unexpected error");
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    };
     void loadClients();
-  }, []);
+    return () => controller.abort();
+  }, [active, revision]);
 
   const filteredClients = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -84,6 +137,9 @@ export default function DashboardClients({
   }, [allClients, searchQuery]);
 
   useEffect(() => {
+    // Editing the search can deselect a row; a background profile update cannot.
+    if (previousQuery.current === searchQuery) return;
+    previousQuery.current = searchQuery;
     if (!selectedClientId) {
       return;
     }
@@ -93,17 +149,22 @@ export default function DashboardClients({
     if (!stillVisible) {
       setSelectedClientId(null);
     }
-  }, [filteredClients, selectedClientId]);
+  }, [filteredClients, searchQuery, selectedClientId]);
 
   useEffect(() => {
     if (!selectedClientId) {
+      scrolledSelection.current = null;
       return;
     }
+    if (!active || selectedClientId === scrolledSelection.current) {
+      return;
+    }
+    scrolledSelection.current = selectedClientId;
     const row = document.getElementById(`client-row-${selectedClientId}`);
     if (row) {
       row.scrollIntoView({ block: "nearest" });
     }
-  }, [selectedClientId]);
+  }, [active, selectedClientId]);
 
   const handleSearch = () => {
     setSearchQuery((prev) => prev.trim());
@@ -123,7 +184,7 @@ export default function DashboardClients({
   };
 
   const openWorkspace = (clientId: number) => {
-    router.push(`/clients?clientId=${clientId}`);
+    router.push(`/clients?clientId=${clientId}`, { scroll: false });
   };
 
   const handleOpenWorkspace = () => {
@@ -187,6 +248,48 @@ export default function DashboardClients({
     }
   };
 
+  const renderCell = (value: string, index: number, clientId: number) => {
+    const cellId = `${tooltipId}-${clientId}-${index}`;
+    const revealValue = (event: React.MouseEvent<HTMLSpanElement> | React.FocusEvent<HTMLSpanElement>) => {
+      const anchor = event.currentTarget;
+      if (anchor.scrollWidth > anchor.clientWidth) {
+        setCellTooltip((current) => current?.anchor === anchor && current.value === value
+          ? current
+          : { anchor, value });
+      } else {
+        setCellTooltip(null);
+      }
+    };
+    return (
+      <td key={index}>
+        <span
+          id={cellId}
+          className={styles.clientsCellValue}
+          tabIndex={0}
+          aria-describedby={cellTooltip?.anchor.id === cellId ? tooltipId : undefined}
+          onMouseEnter={revealValue}
+          onFocus={revealValue}
+          onMouseLeave={(event) => {
+            const anchor = event.currentTarget;
+            if (document.activeElement === anchor ||
+              (event.relatedTarget instanceof Node && tooltipRef.current?.contains(event.relatedTarget))) return;
+            setCellTooltip((current) => current?.anchor === anchor ? null : current);
+          }}
+          onBlur={() => setCellTooltip(null)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && cellTooltip) {
+              event.preventDefault();
+              event.stopPropagation();
+              setCellTooltip(null);
+            }
+          }}
+        >
+          {value}
+        </span>
+      </td>
+    );
+  };
+
   const renderRows = () => {
     if (loading) {
       return (
@@ -198,7 +301,7 @@ export default function DashboardClients({
       );
     }
 
-    if (error) {
+    if (error && !loaded.current) {
       return (
         <tr>
           <td className={styles.tableEmpty} colSpan={7}>
@@ -226,21 +329,22 @@ export default function DashboardClients({
           selectedClientId === client.id ? styles.tableRowSelected : undefined
         }
         onClick={() => handleSearchSelectClient(client.id)}
+        onFocus={() => handleSearchSelectClient(client.id)}
         onDoubleClick={() => {
           handleSearchOpenWorkspace(client.id);
         }}
         role="option"
         aria-selected={selectedClientId === client.id}
       >
-        <td>{client.full_name}</td>
-        <td>{client.gender || "-"}</td>
-        <td>{client.birthdate || "-"}</td>
-        <td>{client.primary_phone || "-"}</td>
-        <td>{client.start_date || "-"}</td>
-        <td>{client.email || "-"}</td>
-        <td className={styles.clientsAddressCell}>
-          {formatAddress(client) || "-"}
-        </td>
+        {[
+          client.full_name || "-",
+          client.gender || "-",
+          client.birthdate || "-",
+          client.primary_phone || "-",
+          client.start_date || "-",
+          client.email || "-",
+          formatAddress(client) || "-"
+        ].map((value, index) => renderCell(value, index, client.id))}
       </tr>
     ));
   };
@@ -334,6 +438,8 @@ export default function DashboardClients({
           </ButtonLink>
         </div>
 
+        {error && loaded.current && <Notice>Could not refresh clients: {error}</Notice>}
+
         <div
           className={styles.tableWrap}
           tabIndex={0}
@@ -341,15 +447,17 @@ export default function DashboardClients({
           aria-label="Client directory"
           onKeyDown={handleTableKeyDown}
           onMouseDown={(event) => {
-            event.currentTarget.focus();
+            if (!(event.target instanceof Element) || !event.target.closest("span[tabindex='0']")) {
+              event.currentTarget.focus();
+            }
           }}
         >
           <table className={styles.clientsTable}>
             <colgroup>
-              <col />
-              <col />
-              <col />
-              <col />
+              <col className={styles.clientsNameColumn} />
+              <col className={styles.clientsGenderColumn} />
+              <col className={styles.clientsBirthdateColumn} />
+              <col className={styles.clientsPhoneColumn} />
               <col className={styles.clientsStartDateColumn} />
               <col className={styles.clientsEmailColumn} />
               <col className={styles.clientsAddressColumn} />
@@ -362,13 +470,27 @@ export default function DashboardClients({
                 <th>Primary #</th>
                 <th>Start Date</th>
                 <th>Email</th>
-                <th className={styles.clientsAddressCell}>Address</th>
+                <th>Address</th>
               </tr>
             </thead>
             <tbody>{renderRows()}</tbody>
           </table>
         </div>
       </div>
+      {active && cellTooltip && createPortal(
+        <div
+          ref={tooltipRef}
+          id={tooltipId}
+          role="tooltip"
+          className={styles.clientsCellTooltip}
+          onMouseLeave={() => {
+            if (document.activeElement !== cellTooltip.anchor) setCellTooltip(null);
+          }}
+        >
+          {cellTooltip.value}
+        </div>,
+        document.body
+      )}
     </section>
   );
 }

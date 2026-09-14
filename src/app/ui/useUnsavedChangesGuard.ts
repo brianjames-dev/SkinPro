@@ -30,6 +30,7 @@ export default function useUnsavedChangesGuard({
 }: UnsavedGuardOptions): UnsavedGuardState {
   const snapshotRef = useRef<string | null>(null);
   const pendingActionRef = useRef<null | (() => void)>(null);
+  const savingRef = useRef(false);
   const [isPromptOpen, setIsPromptOpen] = useState(false);
 
   const markSnapshot = useCallback(() => {
@@ -41,7 +42,7 @@ export default function useUnsavedChangesGuard({
   }, []);
 
   const isDirty = useCallback(() => {
-    if (!isEnabled || !snapshotRef.current) {
+    if (!isEnabled || snapshotRef.current === null) {
       return false;
     }
     return snapshotRef.current !== getSnapshot();
@@ -74,16 +75,27 @@ export default function useUnsavedChangesGuard({
   }, [onDiscard, resetSnapshot]);
 
   const handleSave = useCallback(async () => {
-    const action = pendingActionRef.current;
-    pendingActionRef.current = null;
-    setIsPromptOpen(false);
-    const saved = (await onSave?.()) ?? true;
-    if (!saved) {
-      setIsPromptOpen(true);
+    if (savingRef.current) {
       return;
     }
-    resetSnapshot();
-    action?.();
+    savingRef.current = true;
+    setIsPromptOpen(false);
+    try {
+      const saved = (await onSave?.()) ?? true;
+      if (!saved) {
+        // Keep the requested navigation/cancel action for a successful retry.
+        setIsPromptOpen(true);
+        return;
+      }
+      const action = pendingActionRef.current;
+      pendingActionRef.current = null;
+      resetSnapshot();
+      action?.();
+    } catch {
+      setIsPromptOpen(true);
+    } finally {
+      savingRef.current = false;
+    }
   }, [onSave, resetSnapshot]);
 
   return {

@@ -1,8 +1,24 @@
 # Status
 
 Current
+- Feature implementation completed on `codex/quick-notes-workflow` (2026-09-14); all eight decisions in `.agent/FEATURE_PLAN.md` are implemented. The user approved integration into `main` and publication to `origin/main` after testing the workflow and UI refinements. The local development app is running at http://localhost:3000.
+- UI refinement milestone (2026-09-14): Client Notes and the client workspace now share the same client search component, styling and keyboard behavior. Typing/Clear preserves the selected client and draft; selecting another client still prompts for unsaved work. Existing notes edit within their original cards, with failed-save and background-deletion draft protection. The Highlight button uses the PDF editor's yellow style, and Done uses the original lock/unlock icons.
+- Clients directory: all seven columns use single-line ellipsis; full values appear on hover or keyboard focus in an overlay without growing rows. Escape dismisses the overlay, and narrow windows retain horizontal scrolling. The live 27-client directory maintained 41px row heights, including while a full value was expanded.
+- Shared Quick Notes/Client Notes screens support read-only Created dates, optional follow-up, editable Done dates, Mark done/reopen, profile autofill and corrected timeline labels. Editing historical records only PATCHes changed fields, preserving unrelated legacy values.
+- Session retention spans dashboard and workspace routes, with draft/selection/scroll preservation, inactive modal/focus/polling suppression and protection of pending photo/profile uploads and comments, shared-change invalidation and guards before discarding work. Client Info/Health save together to preserve edits across their tabs.
+- PDF editor highlights both header lines and product text. Layout preflight identifies overflow/unsupported text with field-specific 422 popups; long products wrap without truncation, drafts and old files survive rejection, and multipage QR delivery returns the complete PDF.
+- News UI/API/feed/cache code, dedicated CSS and exclusive parser dependency removed.
+- Verification: 30 automated Node tests, 16 isolated browser checks, synthetic PDF text extraction/render inspection, and live app smoke checks for note mirroring/completion/date correction, draft retention, guarded client changes, PDF highlights/overflow/correction, and Info+Health saving. The expanded browser checks cover shared search, in-place edit failures/deletion, and directory layout/overflow. Live multipage sharing returned the original complete three-page PDF and rejected token reuse; all disposable test records/media were removed. Optimized production build passed, including type validation and all static routes.
+- Backend milestone: `getDb()` automatically upgrades each installation on first database access. Version `20260914_quick_notes_v1` creates a committed-WAL-inclusive backup at `<dataDir>/backups/skinpro-before-20260914_quick_notes_v1-<uuid>.db` before schema changes, imports/reconciles all source rows transactionally, and refuses the connection on failure. No manual database command is required after updating the app.
+- Backend validation: 10 synthetic migration/API regression suites pass. On `/private/tmp/skinpro-feature-validation/skinpro.db`, 6 Alerts + 4 Maintenance records became 10 active Quick Notes; all 12 original tables matched the immutable baseline, no migration issues were found, SQLite integrity passed, and a second run was a no-op. Live studio data was not used for these checks.
+- Notes API: optional follow-up dates, validated calendar/completion dates, idempotent Done/reopen, automatic creation timestamps for new records, profile-derived contact details, and source-qualified Quick Note history. Ordinary Client Notes stay independent.
+- Retired source writes are blocked and legacy APIs return 410. Explicit client deletion atomically removes the client's ordinary notes, canonical reminders/history and corresponding retired rows while preserving other clients' sources and the original backup.
+- Feature scope also includes note dates, session-only tab/draft retention, full News removal, and timeline labels with “remaining” for future dates, “Due today” at zero, and “day(s) overdue” for past dates.
+- Auth: when the development PIN gate is disabled, `/auth` now redirects home instead of showing an unusable unlock form; verified browser routing, 38 middleware regression cases, and TypeScript checks.
 - Security review fixes (branch fix/security-review-findings): auth boundaries for QR mint vs share, atomic single-use tokens, path containment on deletes, login rate limit + timing-safe PIN, open-redirect guard, secure cookies, photos list scoping, QR host lockdown
-- Core web UI is functional: clients, alerts, appointments, photos, prescriptions, products, notes
+
+Earlier migration milestones (historical)
+- Core web UI was migrated: clients, alerts, appointments, photos, prescriptions, products, notes
 - Clients: added mock client seed script + seeded DB from `images/client_tab.jpg`
 - Prescriptions: PDF generation, templates, copy, preview/edit, current marker; header second line + edit-mode dividers
 - Uploads: local + QR flows, EXIF normalization, shared success dialog
@@ -72,4 +88,4 @@ Current
 - Prescription editor trims unneeded fully-empty trailing rows after single-cell insert/delete operations.
 
 Next actions
-- Await user review of completed checklist items.
+- After pulling the updated app on another installation, restart it; the configured database upgrades automatically on first database access. Preserve the migration backup during rollout; restoring a pre-migration backup after new edits requires reconciling those edits first.

@@ -106,6 +106,12 @@ export async function middleware(request: NextRequest) {
   }
 
   if (!isAuthEnabled()) {
+    if (pathname === AUTH_PATH || pathname === `${AUTH_PATH}/`) {
+      const nextUrl = request.nextUrl.clone();
+      nextUrl.pathname = "/";
+      nextUrl.search = "";
+      return NextResponse.redirect(nextUrl);
+    }
     return NextResponse.next();
   }
 

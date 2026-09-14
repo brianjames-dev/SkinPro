@@ -1,5 +1,7 @@
 import "./globals.css";
 import DisableAutocomplete from "./disable-autocomplete";
+import { Suspense } from "react";
+import ApplicationSession from "./application-session";
 
 export const metadata = {
   title: "SkinPro Web (Local)",
@@ -14,7 +16,9 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body>
-        {children}
+        <Suspense fallback={children}>
+          <ApplicationSession>{children}</ApplicationSession>
+        </Suspense>
         <DisableAutocomplete />
       </body>
     </html>

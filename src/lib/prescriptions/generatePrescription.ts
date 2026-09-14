@@ -1,6 +1,8 @@
 import fs from "fs";
 import path from "path";
 import PDFDocument from "pdfkit";
+import crypto from "crypto";
+import { stripHighlightTokens } from "@/lib/highlightText";
 import { loadSkinproPaths } from "@/lib/skinproPaths";
 import { safeClientName } from "@/lib/clientAssets";
 import { ensureDir, uniqueFilePath } from "@/lib/fileUtils";
@@ -35,7 +37,6 @@ type GenerateArgs = {
 const DEFAULT_TITLE = "DAILY CORRECTIVE SKINCARE ROUTINE";
 const DEBUG_PAGE_CUTOFF = false;
 const FOOTER_HEIGHT = 24;
-const PRODUCT_LINE_MAX_CHARS = 70;
 const MIN_HYPHEN_PART = 3;
 const PRODUCT_DESCRIPTION_GAP = 0.25;
 const PRODUCT_LINE_SPACING = 1.1;
@@ -225,226 +226,106 @@ function findSplitIndex(
   return best;
 }
 
+type TextSegment = { text: string; highlight: boolean };
+type TextLine = TextSegment[];
+
+function uppercaseHighlightedText(text: string) {
+  return tokenizeHighlight(text).map((segment) => segment.highlight
+    ? `[[highlight]]${segment.text.toUpperCase()}[[/highlight]]`
+    : segment.text.toUpperCase()).join("");
+}
+
+function productLabel(product: string) {
+  return stripHighlightTokens(product).trim() ? `${product.trim()}:` : "";
+}
+
+/** Measure exactly the styled segments we draw, including inserted word breaks. */
 function wrapHighlightedText(
   doc: PDFKit.PDFDocument,
   text: string,
   maxWidth: number,
-  fontSize: number
-) {
-  doc.font(FONT_BODY).fontSize(fontSize);
-  const segments = tokenizeHighlight(text);
-  const lines: { text: string; highlight: boolean }[][] = [];
-  let currentLine: { text: string; highlight: boolean }[] = [];
-  let currentWidth = 0;
-
+  fontSize: number,
+  font = FONT_BODY
+): TextLine[] {
+  doc.font(font).fontSize(fontSize);
+  const lines: TextLine[] = [];
+  let line: TextLine = [];
+  let width = 0;
   const pushLine = () => {
-    const cleaned = stripLeadingWhitespace(currentLine).filter((segment) =>
-      segment.text.length > 0
-    );
-    if (cleaned.length > 0) {
-      lines.push(cleaned);
-    }
-    currentLine = [];
-    currentWidth = 0;
+    const cleaned = stripLeadingWhitespace(line);
+    while (cleaned.length && !cleaned[cleaned.length - 1].text.trim()) cleaned.pop();
+    if (cleaned.length) lines.push(cleaned);
+    line = [];
+    width = 0;
   };
-
-  const addToken = (token: string, highlight: boolean) => {
-    if (!token) {
-      return;
-    }
-    const isWhitespace = /^\s+$/.test(token);
-    if (isWhitespace) {
-      if (currentLine.length === 0) {
-        return;
-      }
-      const width = doc.widthOfString(token);
-      if (currentWidth + width > maxWidth) {
-        pushLine();
-        return;
-      }
-      currentLine.push({ text: token, highlight });
-      currentWidth += width;
-      return;
-    }
-
-    let remaining = token;
-    while (remaining.length > 0) {
-      const availableWidth = maxWidth - currentWidth;
-      const wordWidth = doc.widthOfString(remaining);
-      if (wordWidth <= availableWidth && availableWidth > 0) {
-        currentLine.push({ text: remaining, highlight });
-        currentWidth += wordWidth;
-        break;
-      }
-
-      if (remaining.length <= 5) {
-        if (currentLine.length > 0) {
-          pushLine();
-          continue;
-        }
-        currentLine.push({ text: remaining, highlight });
-        currentWidth += doc.widthOfString(remaining);
-        break;
-      }
-
-      if (currentLine.length > 0 && availableWidth <= 0) {
-        pushLine();
-        continue;
-      }
-
-      const splitIndex = findSplitIndex(
-        doc,
-        remaining,
-        currentLine.length > 0 ? availableWidth : maxWidth,
-        Number.POSITIVE_INFINITY
-      );
-      if (splitIndex === 0) {
-        if (currentLine.length > 0) {
-          pushLine();
-          continue;
-        }
-        currentLine.push({ text: remaining, highlight });
-        currentWidth += doc.widthOfString(remaining);
-        remaining = "";
-        break;
-      }
-
-      const head = remaining.slice(0, splitIndex);
-      const tail = remaining.slice(splitIndex);
-      const piece = `${head}-`;
-      currentLine.push({ text: piece, highlight });
-      currentWidth += doc.widthOfString(piece);
-      pushLine();
-      remaining = tail;
-    }
+  const append = (text: string, highlight: boolean) => {
+    // Do not merge segments: PDFKit does not kern across separately drawn segments.
+    line.push({ text, highlight });
+    width += doc.widthOfString(text);
   };
-
-  for (const segment of segments) {
-    const parts = segment.text.split("\n");
+  for (const segment of tokenizeHighlight(text)) {
+    const parts = segment.text.replace(/\r\n?/g, "\n").split("\n");
     parts.forEach((part, index) => {
-      const tokens = part.split(/(\s+)/).filter(Boolean);
-      tokens.forEach((token) => addToken(token, segment.highlight));
-      if (index < parts.length - 1) {
-        pushLine();
+      for (const token of part.split(/(\s+)/).filter(Boolean)) {
+        if (/^\s+$/.test(token)) {
+          if (line.length && width + doc.widthOfString(" ") <= maxWidth) append(" ", segment.highlight);
+          else if (line.length) pushLine();
+          continue;
+        }
+        let remaining = token;
+        while (remaining) {
+          const available = maxWidth - width;
+          if (doc.widthOfString(remaining) <= available) {
+            append(remaining, segment.highlight);
+            break;
+          }
+          // Prefer wrapping a whole word before introducing a hyphen.
+          if (line.length && doc.widthOfString(remaining) <= maxWidth) {
+            pushLine();
+            continue;
+          }
+          const split = findSplitIndex(doc, remaining, available, Infinity);
+          if (split) {
+            append(`${remaining.slice(0, split)}-`, segment.highlight);
+            remaining = remaining.slice(split);
+            pushLine();
+          } else if (line.length) {
+            pushLine();
+          } else {
+            // A short unsplittable word is kept intact and checked by preflight.
+            append(remaining, segment.highlight);
+            remaining = "";
+          }
+        }
       }
+      if (index < parts.length - 1) pushLine();
     });
   }
-
   pushLine();
   return lines;
 }
 
-function wrapPlainText(
+function drawTextLine(
   doc: PDFKit.PDFDocument,
-  text: string,
-  maxWidth: number,
+  line: TextLine,
+  x: number,
+  y: number,
   fontSize: number,
-  options?: { maxChars?: number }
+  lineHeight: number,
+  font = FONT_BODY,
+  color = "#1b1b1b"
 ) {
-  doc.font(FONT_BODY_BOLD).fontSize(fontSize);
-  const lines: string[] = [];
-  let currentLine = "";
-  let currentWidth = 0;
-  let currentChars = 0;
-  const maxChars = options?.maxChars ?? Number.POSITIVE_INFINITY;
-
-  const pushLine = () => {
-    const cleaned = currentLine.replace(/^\s+/, "").trimEnd();
-    if (cleaned) {
-      lines.push(cleaned);
+  doc.font(font).fontSize(fontSize);
+  let cursor = x;
+  for (const segment of line) {
+    const width = doc.widthOfString(segment.text);
+    if (segment.highlight) {
+      doc.save().fillColor(HIGHLIGHT_COLOR).rect(cursor, y - 1, width, lineHeight).fill().restore();
     }
-    currentLine = "";
-    currentWidth = 0;
-    currentChars = 0;
-  };
-
-  const addToken = (token: string) => {
-    if (!token) {
-      return;
-    }
-    const isWhitespace = /^\s+$/.test(token);
-    if (isWhitespace) {
-      if (!currentLine) {
-        return;
-      }
-      if (currentWidth + doc.widthOfString(token) > maxWidth ||
-          currentChars + token.length > maxChars) {
-        pushLine();
-        return;
-      }
-      currentLine += token;
-      currentWidth += doc.widthOfString(token);
-      currentChars += token.length;
-      return;
-    }
-
-    let remaining = token;
-    while (remaining.length > 0) {
-      const availableWidth = maxWidth - currentWidth;
-      const availableChars = maxChars - currentChars;
-      const wordWidth = doc.widthOfString(remaining);
-      if (wordWidth <= availableWidth && remaining.length <= availableChars) {
-        currentLine += remaining;
-        currentWidth += wordWidth;
-        currentChars += remaining.length;
-        break;
-      }
-
-      if (remaining.length <= 5) {
-        if (currentLine) {
-          pushLine();
-          continue;
-        }
-        currentLine += remaining;
-        currentWidth += doc.widthOfString(remaining);
-        currentChars += remaining.length;
-        break;
-      }
-
-      if (currentLine && (availableWidth <= 0 || availableChars <= 1)) {
-        pushLine();
-        continue;
-      }
-
-      const splitIndex = findSplitIndex(
-        doc,
-        remaining,
-        currentLine ? availableWidth : maxWidth,
-        Number.isFinite(availableChars) ? availableChars : Number.POSITIVE_INFINITY
-      );
-      if (splitIndex === 0) {
-        if (currentLine) {
-          pushLine();
-          continue;
-        }
-        currentLine += remaining;
-        currentWidth += doc.widthOfString(remaining);
-        currentChars += remaining.length;
-        remaining = "";
-        break;
-      }
-      const head = remaining.slice(0, splitIndex);
-      const tail = remaining.slice(splitIndex);
-      const piece = `${head}-`;
-      currentLine += piece;
-      currentWidth += doc.widthOfString(piece);
-      currentChars += piece.length;
-      pushLine();
-      remaining = tail;
-    }
-  };
-
-  const parts = text.split("\n");
-  parts.forEach((part, index) => {
-    const tokens = part.split(/(\s+)/).filter(Boolean);
-    tokens.forEach(addToken);
-    if (index < parts.length - 1) {
-      pushLine();
-    }
-  });
-
-  pushLine();
-  return lines;
+    doc.fillColor(color).text(segment.text, cursor, y, { lineBreak: false });
+    cursor += width;
+  }
+  return cursor - x;
 }
 
 function drawProductBlock(args: {
@@ -458,70 +339,28 @@ function drawProductBlock(args: {
   lineHeight: number;
   dryRun?: boolean;
 }) {
-  const {
-    doc,
-    x,
-    y,
-    product,
-    directions,
-    maxWidth,
-    fontSize,
-    lineHeight,
-    dryRun
-  } = args;
-
+  const { doc, x, y, product, directions, maxWidth, fontSize, lineHeight, dryRun } = args;
   let lineOffset = 0;
-
-  const productText = product.trim();
-  if (productText) {
-    const productLines = wrapPlainText(doc, productText, maxWidth, fontSize, {
-      maxChars: PRODUCT_LINE_MAX_CHARS
-    }).slice(0, 2);
-    productLines.forEach((line, index) => {
+  if (productLabel(product)) {
+    const productLines = wrapHighlightedText(doc, productLabel(product), maxWidth, fontSize, FONT_BODY_BOLD);
+    productLines.forEach((line) => {
       const lineY = y + lineOffset * lineHeight;
-      const isLastLine = index === productLines.length - 1;
       if (!dryRun) {
-        doc.font(FONT_BODY_BOLD).fontSize(fontSize);
-        const labelText = line.trim();
-        const renderedText = isLastLine ? `${labelText}:` : labelText;
-        doc.text(renderedText, x, lineY, { lineBreak: false });
-        const labelWidth = doc.widthOfString(renderedText);
-        doc.save();
-        doc.strokeColor(PRODUCT_UNDERLINE_COLOR).lineWidth(PRODUCT_UNDERLINE_WIDTH);
-        doc
-          .moveTo(x, lineY + fontSize - 1)
-          .lineTo(x + labelWidth, lineY + fontSize - 1)
-          .stroke();
+        const labelWidth = drawTextLine(doc, line, x, lineY, fontSize, lineHeight, FONT_BODY_BOLD);
+        doc.save().strokeColor(PRODUCT_UNDERLINE_COLOR).lineWidth(PRODUCT_UNDERLINE_WIDTH);
+        doc.moveTo(x, lineY + fontSize - 1).lineTo(x + labelWidth, lineY + fontSize - 1).stroke();
         doc.restore();
       }
       lineOffset += PRODUCT_LINE_SPACING;
     });
     lineOffset += PRODUCT_DESCRIPTION_GAP;
   }
-
   const lines = wrapHighlightedText(doc, directions, maxWidth, fontSize);
-
   if (!dryRun) {
-    doc.font(FONT_BODY).fontSize(fontSize);
     lines.forEach((line, index) => {
-      const lineY = y + (lineOffset + index) * lineHeight;
-      let cursorX = x;
-
-      line.forEach((segment) => {
-        const width = doc.widthOfString(segment.text);
-        if (segment.highlight) {
-          doc.save();
-          doc.fillColor(HIGHLIGHT_COLOR);
-          doc.rect(cursorX, lineY - 1, width, lineHeight).fill();
-          doc.restore();
-        }
-        doc.fillColor("#1b1b1b");
-        doc.text(segment.text, cursorX, lineY, { lineBreak: false });
-        cursorX += width;
-      });
+      drawTextLine(doc, line, x, y + (lineOffset + index) * lineHeight, fontSize, lineHeight);
     });
   }
-
   return lineOffset + lines.length;
 }
 
@@ -609,6 +448,7 @@ type TableLayout = {
   rowTop: number;
   headerLineHeight: number;
   maxHeaderLines: number;
+  headerLines: { line: TextLine; field: "header" | "header2"; fontSize: number }[][];
   fontSize: number;
   lineHeight: number;
   textOffsetX: number;
@@ -645,11 +485,15 @@ function getTableLayout(
 
   const headerY = tableTop;
   const headerLineHeight = HEADER_LINE_HEIGHT;
-  const headerLinesPerColumn = columns.map((column) =>
-    [column.header, column.header2].filter((line) => line.trim()).length || 1
+  const headerLines = columns.map((column) =>
+    (["header", "header2"] as const).flatMap((field) => {
+      const fontSize = field === "header" ? HEADER_PRIMARY_SIZE : HEADER_SECONDARY_SIZE;
+      const uppercase = uppercaseHighlightedText(column[field]);
+      return wrapHighlightedText(doc, uppercase, columnWidth - 12, fontSize)
+        .map((line) => ({ line, field, fontSize }));
+    })
   );
-  const maxHeaderLines = Math.max(...headerLinesPerColumn, 1);
-
+  const maxHeaderLines = Math.max(...headerLines.map((lines) => lines.length), 1);
   const rowTop = headerY + maxHeaderLines * headerLineHeight + HEADER_ROW_GAP;
   const fontSize = 10;
   const lineHeight = 10;
@@ -663,6 +507,7 @@ function getTableLayout(
     rowTop,
     headerLineHeight,
     maxHeaderLines,
+    headerLines,
     fontSize,
     lineHeight,
     textOffsetX,
@@ -779,26 +624,13 @@ function drawTablePage(
     .stroke();
   doc.restore();
 
-  columns.forEach((column, index) => {
-    const headerLines = [column.header, column.header2]
-      .map((line) => line.trim())
-      .filter(Boolean);
-    if (headerLines.length === 0) {
-      headerLines.push("");
-    }
-    headerLines.forEach((line, lineIndex) => {
-      const headerText = line.toUpperCase();
-      doc.font(FONT_BODY).fontSize(lineIndex === 0 ? HEADER_PRIMARY_SIZE : HEADER_SECONDARY_SIZE);
-      const headerWidth = doc.widthOfString(headerText);
-      const headerX =
-        layout.columnXs[index] + (layout.columnWidth - headerWidth) / 2;
-      const lineY = layout.headerY + lineIndex * layout.headerLineHeight;
-      if (lineIndex === 1) {
-        doc.fillColor(HEADER_SECONDARY_COLOR);
-      } else {
-        doc.fillColor("#000000");
-      }
-      doc.text(headerText, headerX, lineY, { lineBreak: false });
+  layout.headerLines.forEach((lines, index) => {
+    lines.forEach(({ line, field, fontSize }, lineIndex) => {
+      doc.font(FONT_BODY).fontSize(fontSize);
+      const headerWidth = line.reduce((width, segment) => width + doc.widthOfString(segment.text), 0);
+      const headerX = layout.columnXs[index] + (layout.columnWidth - headerWidth) / 2;
+      drawTextLine(doc, line, headerX, layout.headerY + lineIndex * layout.headerLineHeight,
+        fontSize, layout.headerLineHeight, FONT_BODY, field === "header2" ? HEADER_SECONDARY_COLOR : "#000000");
     });
   });
   doc.fillColor("#000000");
@@ -930,71 +762,124 @@ function drawTablePage(
   return;
 }
 
+export type PrescriptionLayoutIssue = {
+  /** Column and optional row use the 1-based labels shown in the editor. */
+  column: number;
+  row?: number;
+  field: "header" | "header2" | "product" | "directions";
+  message: string;
+};
+
+export class PrescriptionLayoutError extends Error {
+  readonly issues: PrescriptionLayoutIssue[];
+  constructor(issues: PrescriptionLayoutIssue[]) {
+    super("Some prescription text does not fit. Correct the listed fields before saving.");
+    this.name = "PrescriptionLayoutError";
+    this.issues = issues;
+  }
+}
+
+// Built-in Helvetica uses WinAnsi. Reject characters it cannot draw instead of
+// silently publishing blank/garbled glyphs. Ordinary Unicode whitespace is normalized.
+const WIN_ANSI_EXTRA = new Set(Array.from("€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ"));
+function unsupportedCharacters(text: string) {
+  return Array.from(new Set(Array.from(stripHighlightTokens(text)).filter((character) => {
+    const code = character.codePointAt(0)!;
+    return !/\s/.test(character) && !(code >= 32 && code <= 126) &&
+      !(code >= 160 && code <= 255) && !WIN_ANSI_EXTRA.has(character);
+  })));
+}
+
+function validateLayout(doc: PDFKit.PDFDocument, columns: ColumnData[], layout: TableLayout, rowHeights: number[]) {
+  const issues: PrescriptionLayoutIssue[] = [];
+  const availableHeight = doc.page.height - FOOTER_HEIGHT - layout.rowTop;
+  const checkText = (text: string, issue: Omit<PrescriptionLayoutIssue, "message">,
+    maxWidth: number, fontSize: number, font = FONT_BODY) => {
+    const unsupported = unsupportedCharacters(text);
+    if (unsupported.length) {
+      issues.push({ ...issue, message: `The PDF font cannot display ${unsupported.slice(0, 5).join(" ")}. Replace these characters.` });
+    }
+    const lines = wrapHighlightedText(doc, text, maxWidth, fontSize, font);
+    if (lines.some((line) => line.reduce((width, segment) => width + doc.widthOfString(segment.text), 0) > maxWidth + 0.01)) {
+      issues.push({ ...issue, message: "This text is wider than its column. Add a space or shorten it." });
+    }
+    return lines.length;
+  };
+  columns.forEach((column, index) => {
+    for (const field of ["header", "header2"] as const) {
+      const fontSize = field === "header" ? HEADER_PRIMARY_SIZE : HEADER_SECONDARY_SIZE;
+      const text = uppercaseHighlightedText(column[field]);
+      checkText(text, { column: index + 1, field }, layout.columnWidth - 12, fontSize);
+      if (availableHeight < MIN_CELL_LINES * layout.lineHeight + CELL_PADDING &&
+        layout.headerLines[index].length === layout.maxHeaderLines && stripHighlightTokens(column[field]).trim()) {
+        issues.push({ column: index + 1, field, message: "The column headings leave too little room for a step. Shorten the headings." });
+      }
+    }
+    column.steps.forEach((step, row) => {
+      const productCount = checkText(productLabel(step.product), { column: index + 1, row: row + 1, field: "product" }, layout.wrapWidth, layout.fontSize, FONT_BODY_BOLD);
+      const directionCount = checkText(step.directions, { column: index + 1, row: row + 1, field: "directions" }, layout.wrapWidth, layout.fontSize);
+      const productLines = productCount ? productCount * PRODUCT_LINE_SPACING + PRODUCT_DESCRIPTION_GAP : 0;
+      const height = Math.max(productLines + directionCount, MIN_CELL_LINES) * layout.lineHeight + CELL_PADDING;
+      if (rowHeights[row] > availableHeight && height > availableHeight && availableHeight >= MIN_CELL_LINES * layout.lineHeight + CELL_PADDING) {
+        if (productLines >= directionCount) issues.push({ column: index + 1, row: row + 1, field: "product", message: "This step is too tall for one page. Shorten the product name or split the step." });
+        if (directionCount) issues.push({ column: index + 1, row: row + 1, field: "directions", message: "This step is too tall for one page. Shorten the directions or split them into another step." });
+      }
+    });
+  });
+  if (issues.length) throw new PrescriptionLayoutError(issues);
+}
+
+/** Render and validate entirely in memory. No existing file can be changed on failure. */
+export async function buildPrescriptionPdf(args: Pick<GenerateArgs, "clientName" | "steps">) {
+  const { clientName, steps } = args;
+  const columns = extractColumns(steps);
+  if (columns.length < 2 || columns.length > 4) throw new Error("Unsupported column count");
+  const doc = new PDFDocument({ size: "LETTER", margin: 0 });
+  const buffers: Buffer[] = [];
+  const completed = new Promise<Buffer>((resolve, reject) => {
+    doc.on("data", (chunk: Buffer) => buffers.push(chunk));
+    doc.on("end", () => resolve(Buffer.concat(buffers)));
+    doc.on("error", reject);
+  });
+  // Attach a handler before measuring so failed preflight cannot leave an unhandled stream rejection.
+  void completed.catch(() => {});
+  try {
+    const tableTop = 24 + 94 + 8 + HEADER_TABLE_GAP;
+    const layout = getTableLayout(doc, columns, tableTop);
+    const rowHeights = measureRowHeights(doc, columns, layout);
+    validateLayout(doc, columns, layout, rowHeights);
+    const pageBreaks = getPageBreaks(rowHeights, layout, doc.page.height, FOOTER_HEIGHT);
+    const pages = pageBreaks.length ? pageBreaks : [{ startRow: 0, endRow: 0 }];
+    pages.forEach((page, index) => {
+      if (index) doc.addPage({ size: "LETTER", margin: 0 });
+      drawHeader(doc, { clientName, startDate: steps.start_date || "" });
+      drawTablePage(doc, columns, layout, rowHeights, page.startRow, page.endRow, FOOTER_HEIGHT);
+    });
+    doc.end();
+    return { buffer: await completed, pageCount: pages.length };
+  } catch (error) {
+    (doc as unknown as { destroy(): void }).destroy();
+    throw error;
+  }
+}
+
 export async function generatePrescriptionPdf(args: GenerateArgs) {
   const { clientId, clientName, steps, outputPath } = args;
-  const columns = extractColumns(steps);
-  const columnCount = columns.length;
-
-  if (columnCount < 2 || columnCount > 4) {
-    throw new Error("Unsupported column count");
-  }
-
+  const { buffer, pageCount } = await buildPrescriptionPdf({ clientName, steps });
+  const columnCount = extractColumns(steps).length;
   const startDate = steps.start_date || "";
   const safeDate = startDate.replace(/\//g, "-");
-  const formTypeLabel = `${columnCount}-column`;
-  const formTypeSlug = `${columnCount}-col`;
-
   const paths = loadSkinproPaths();
-  const safeName = safeClientName(clientName);
-  const clientDir = path.join(paths.prescriptionsDir, `${safeName}_${clientId}`);
-  const defaultDir = outputPath ? path.dirname(outputPath) : clientDir;
-  ensureDir(defaultDir);
-
-  const baseName = `${safeDate}_${formTypeSlug}`;
-  const filePath = outputPath ?? uniqueFilePath(clientDir, baseName, ".pdf");
-
-  await new Promise<void>((resolve, reject) => {
-    const doc = new PDFDocument({ size: "LETTER", margin: 0 });
-    const stream = fs.createWriteStream(filePath);
-
-    stream.on("finish", () => resolve());
-    stream.on("error", (err) => reject(err));
-
-    doc.pipe(stream);
-
-    let header = drawHeader(doc, { clientName, startDate });
-  const firstLayout = getTableLayout(doc, columns, header.dividerY + HEADER_TABLE_GAP);
-  const rowHeights = measureRowHeights(doc, columns, firstLayout);
-  const pageBreaks = getPageBreaks(
-    rowHeights,
-    firstLayout,
-    doc.page.height,
-    FOOTER_HEIGHT
-  );
-
-  pageBreaks.forEach((page, index) => {
-    if (index > 0) {
-      doc.addPage({ size: "LETTER", margin: 0 });
-      header = drawHeader(doc, { clientName, startDate });
-    }
-    const layout = getTableLayout(doc, columns, header.dividerY + HEADER_TABLE_GAP);
-    drawTablePage(
-      doc,
-      columns,
-      layout,
-      rowHeights,
-      page.startRow,
-      page.endRow,
-      FOOTER_HEIGHT
-    );
-  });
-
-    doc.end();
-  });
-
-  return {
-    filePath,
-    formType: formTypeLabel,
-    startDate
-  };
+  const clientDir = path.join(paths.prescriptionsDir, `${safeClientName(clientName)}_${clientId}`);
+  const directory = outputPath ? path.dirname(outputPath) : clientDir;
+  ensureDir(directory);
+  const filePath = outputPath ?? uniqueFilePath(clientDir, `${safeDate}_${columnCount}-col`, ".pdf");
+  const temporaryPath = path.join(directory, `.${path.basename(filePath)}.${crypto.randomUUID()}.tmp`);
+  try {
+    await fs.promises.writeFile(temporaryPath, buffer, { flag: "wx" });
+    await fs.promises.rename(temporaryPath, filePath);
+  } finally {
+    await fs.promises.rm(temporaryPath, { force: true });
+  }
+  return { filePath, formType: `${columnCount}-column`, startDate, pageCount };
 }

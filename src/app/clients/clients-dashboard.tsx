@@ -27,7 +27,8 @@ import {
   parseMonthDay
 } from "@/lib/parse";
 import useQueryTabSync from "@/lib/hooks/useQueryTabSync";
-import { toggleHighlightInRaw } from "@/lib/highlightText";
+import { stripHighlightTokens, toggleHighlightInRaw } from "@/lib/highlightText";
+import type { PrescriptionLayoutIssue } from "@/lib/prescriptions/generatePrescription";
 import Badge from "../ui/Badge";
 import Button from "../ui/Button";
 import ButtonRow from "../ui/ButtonRow";
@@ -41,14 +42,17 @@ import CloseButton from "../ui/CloseButton";
 import List from "../ui/List";
 import ListRow from "../ui/ListRow";
 import ListRowButton from "../ui/ListRowButton";
-import LockableCheckbox from "../ui/LockableCheckbox";
+import ClientNotesPanel from "../notes/ClientNotesPanel";
+import ClientSearch from "../ui/ClientSearch";
+import { RetainedPanel, useActivePanel } from "../ui/ActivePanel";
+import { notifyDataChanged, onDataChanged } from "@/lib/clientEvents";
 import Modal from "../ui/Modal";
 import Notice from "../ui/Notice";
 import Receipt from "../ui/Receipt";
 import SearchMenu from "../ui/SearchMenu";
 import StatusMessage from "../ui/StatusMessage";
 import UnsavedChangesPrompt from "../ui/UnsavedChangesPrompt";
-import { useUnsavedChangesRegistry } from "../ui/UnsavedChangesContext";
+import { useUnsavedChangesContext, useUnsavedChangesRegistry } from "../ui/UnsavedChangesContext";
 import useUnsavedChangesGuard from "../ui/useUnsavedChangesGuard";
 import TreeToggle from "../ui/TreeToggle";
 import TogglePill from "../ui/TogglePill";
@@ -145,23 +149,9 @@ type Prescription = {
   is_current?: number | null;
 };
 
-type ClientNote = {
-  id: number;
-  client_id: number;
-  date_seen: string;
-  notes: string;
-  done_at?: string | null;
-  created_at?: string | null;
-};
 
-type Alert = {
-  id: number;
-  client_id: number;
-  full_name: string;
-  primary_phone?: string | null;
-  deadline: string;
-  notes?: string | null;
-};
+
+
 
 type WorkspaceTab =
   | "appointments"
@@ -196,6 +186,15 @@ type PrescriptionDraft = {
   start_date: string;
   columns: PrescriptionColumn[];
 };
+
+type PrescriptionHighlightTarget = {
+  colIndex: number;
+  rowIndex?: number;
+  field: PrescriptionLayoutIssue["field"];
+};
+
+const prescriptionFieldId = ({ field, colIndex, rowIndex }: PrescriptionHighlightTarget) =>
+  `prescription-${field}-${colIndex}${rowIndex === undefined ? "" : `-${rowIndex}`}`;
 
 type UploadSuccessState = {
   kind: "photo" | "profile";
@@ -261,7 +260,7 @@ const WORKSPACE_TABS: { id: WorkspaceTab; label: string }[] = [
   { id: "products", label: "Products" },
   { id: "photos", label: "Photos" },
   { id: "prescriptions", label: "Prescriptions" },
-  { id: "notes", label: "Notes" }
+  { id: "notes", label: "Client Notes" }
 ];
 
 const WORKSPACE_TAB_IDS = WORKSPACE_TABS.map((tab) => tab.id);
@@ -336,15 +335,6 @@ const EMPTY_PRODUCT: ProductForm = {
 const MIN_PRESCRIPTION_COLUMNS = 2;
 const MAX_PRESCRIPTION_COLUMNS = 4;
 const MAX_PRESCRIPTION_ROWS = 10;
-const PRESCRIPTION_PRODUCT_MAX_LENGTH_BY_COLUMN: Record<number, number> = {
-  2: 107,
-  3: 69,
-  4: 49
-};
-const getPrescriptionProductMaxLength = (columnCount: number) =>
-  PRESCRIPTION_PRODUCT_MAX_LENGTH_BY_COLUMN[columnCount] ?? 49;
-const getPrescriptionProductWrapThreshold = (columnCount: number) =>
-  Math.ceil(getPrescriptionProductMaxLength(columnCount) / 2);
 const PRESCRIPTION_HEADER_MAX_LENGTH = 18;
 const PHOTO_PAGE_SIZE = 14;
 const BIRTHDAY_WINDOW_BEFORE_DAYS = 14;
@@ -691,11 +681,13 @@ const CompactValue = ({
   multiline?: boolean;
   allowTruncate?: boolean;
 }) => {
+  const active = useActivePanel();
   const textRef = useRef<HTMLSpanElement | null>(null);
   const [isTruncated, setIsTruncated] = useState(false);
   const displayValue = formatCompactValue(value);
 
   useEffect(() => {
+    if (!active) return;
     if (!allowTruncate) {
       setIsTruncated(false);
       return;
@@ -730,7 +722,7 @@ const CompactValue = ({
         window.removeEventListener("resize", checkTruncation);
       }
     };
-  }, [displayValue, multiline, allowTruncate]);
+  }, [displayValue, multiline, allowTruncate, active]);
 
   const tooltipValue = value.trim();
 
@@ -849,48 +841,20 @@ const UploadSuccessModal = ({
   );
 };
 
-const calculateAlertStatus = (deadline: string) => {
-  const parts = parseDateParts(deadline);
-  if (!parts) {
-    return "Invalid date";
-  }
-  const { month, day, year } = parts;
-  const deadlineUtc = Date.UTC(year, month - 1, day);
-  const today = new Date();
-  const todayUtc = Date.UTC(
-    today.getFullYear(),
-    today.getMonth(),
-    today.getDate()
-  );
-  const diffDays = Math.round((deadlineUtc - todayUtc) / 86400000);
 
-  if (diffDays > 3) {
-    return `${diffDays} days`;
-  }
-  if (diffDays === 3) {
-    return "3 days - Upcoming";
-  }
-  if (diffDays === 2) {
-    return "2 days - Upcoming";
-  }
-  if (diffDays === 1) {
-    return "1 day - Due Tomorrow";
-  }
-  if (diffDays === 0) {
-    return "Due Today";
-  }
-  const overdueDays = Math.abs(diffDays);
-  return `${overdueDays} day${overdueDays === 1 ? "" : "s"} - Overdue`;
-};
 
 export default function ClientsDashboard() {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const workspaceActive = useActivePanel();
+  const unsavedChanges = useUnsavedChangesContext();
   const initialClientIdRef = useRef<number | null>(null);
   const initialNewClientRef = useRef<string | null>(null);
   const selectedClientIdRef = useRef<number | null>(null);
   const clientDetailsRequestIdRef = useRef(0);
+  const resourceRequestsRef = useRef({ clients: 0, clientOptions: 0, templates: 0, appointments: 0, products: 0, photos: 0, prescriptions: 0, prescriptionDetail: 0 });
+  const resourceClientsRef = useRef<{ appointments: number | null; products: number | null }>({ appointments: null, products: null });
   const clientDetailsAbortRef = useRef<AbortController | null>(null);
   const clientFormMutationIdRef = useRef(0);
   const lastSavedClientFormRef = useRef<ClientForm>(EMPTY_CLIENT);
@@ -925,6 +889,8 @@ export default function ClientsDashboard() {
     Record<string, boolean>
   >({});
   const [isProductFormOpen, setIsProductFormOpen] = useState(false);
+  const openFormsRef = useRef({ appointment: isAppointmentFormOpen, product: isProductFormOpen });
+  openFormsRef.current = { appointment: isAppointmentFormOpen, product: isProductFormOpen };
   const [loadingProducts, setLoadingProducts] = useState(false);
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [selectedPhotoId, setSelectedPhotoId] = useState<number | null>(null);
@@ -962,6 +928,9 @@ export default function ClientsDashboard() {
   const [photoUploadFiles, setPhotoUploadFiles] = useState<FileList | null>(
     null
   );
+  const mediaWritesRef = useRef({ photoUpload: false, profileUpload: false, comments: new Set<number>() });
+  const mediaDraftStateRef = useRef({ before: beforeCommentDraft, after: afterCommentDraft, beforeId: compareBeforeId, afterId: compareAfterId, profileFile: profileUploadFile, photoFiles: photoUploadFiles });
+  mediaDraftStateRef.current = { before: beforeCommentDraft, after: afterCommentDraft, beforeId: compareBeforeId, afterId: compareAfterId, profileFile: profileUploadFile, photoFiles: photoUploadFiles };
   const [photoUploadKey, setPhotoUploadKey] = useState(0);
   const [isPhotoUploadOpen, setIsPhotoUploadOpen] = useState(false);
   const [photoUploadMode, setPhotoUploadMode] = useState<"local" | "qr">("qr");
@@ -998,12 +967,12 @@ export default function ClientsDashboard() {
   const [prescriptionColumnCount, setPrescriptionColumnCount] = useState(2);
   const [prescriptionPreviewUrl, setPrescriptionPreviewUrl] = useState<string | null>(null);
   const [isPrescriptionEditing, setIsPrescriptionEditing] = useState(false);
+  const prescriptionStateRef = useRef({ selectedId: selectedPrescriptionId, editing: isPrescriptionEditing, draft: prescriptionDraft });
+  prescriptionStateRef.current = { selectedId: selectedPrescriptionId, editing: isPrescriptionEditing, draft: prescriptionDraft };
   const [isPrescriptionExitPromptOpen, setIsPrescriptionExitPromptOpen] =
     useState(false);
-  const [highlightTarget, setHighlightTarget] = useState<{
-    colIndex: number;
-    rowIndex: number;
-  } | null>(null);
+  const [highlightTarget, setHighlightTarget] = useState<PrescriptionHighlightTarget | null>(null);
+  const [prescriptionLayoutIssues, setPrescriptionLayoutIssues] = useState<PrescriptionLayoutIssue[]>([]);
   const prescriptionEditorRef = useRef<HTMLDivElement | null>(null);
   const [healthHighlightField, setHealthHighlightField] =
     useState<keyof HealthForm | null>(null);
@@ -1014,28 +983,24 @@ export default function ClientsDashboard() {
   const [celebrationKey, setCelebrationKey] = useState(0);
   const celebrationTimeoutRef = useRef<number | null>(null);
   const [loadingPrescriptions, setLoadingPrescriptions] = useState(false);
-  const [alerts, setAlerts] = useState<Alert[]>([]);
-  const [loadingAlerts, setLoadingAlerts] = useState(false);
-  const [alertDeadline, setAlertDeadline] = useState("");
-  const [alertNotes, setAlertNotes] = useState("");
-  const [editingAlertId, setEditingAlertId] = useState<number | null>(null);
-  const [editAlertDeadline, setEditAlertDeadline] = useState("");
-  const [editAlertNotes, setEditAlertNotes] = useState("");
+
+
+
+
+
+
+
   const [prescriptionTemplates, setPrescriptionTemplates] = useState<
     PrescriptionTemplate[]
   >([]);
-  const [notes, setNotes] = useState<ClientNote[]>([]);
-  const [noteDraft, setNoteDraft] = useState({ date_seen: "", notes: "" });
-  const [notesHighlightTarget, setNotesHighlightTarget] = useState<
-    { kind: "draft" } | { kind: "note"; noteId: number } | null
-  >(null);
-  const noteEditSnapshotRef = useRef<Record<number, ClientNote>>({});
-  const [loadingNotes, setLoadingNotes] = useState(false);
-  const [isNoteFormOpen, setIsNoteFormOpen] = useState(false);
-  const [editingNoteId, setEditingNoteId] = useState<number | null>(null);
-  const [unlockedNoteIds, setUnlockedNoteIds] = useState<
-    Record<number, boolean>
-  >({});
+
+
+
+
+
+
+
+
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
   const [templateName, setTemplateName] = useState("");
   const [copyTargetClientId, setCopyTargetClientId] = useState("");
@@ -1052,7 +1017,6 @@ export default function ClientsDashboard() {
     null
   );
   const [prescriptionShareLoading, setPrescriptionShareLoading] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
   const [referredByQuery, setReferredByQuery] = useState("");
   const [referredByValue, setReferredByValue] = useState("");
   const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
@@ -1061,6 +1025,7 @@ export default function ClientsDashboard() {
   const [loadingClients, setLoadingClients] = useState(false);
   const [loadingClientDetails, setLoadingClientDetails] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState<{
+    tab: WorkspaceTab;
     title: string;
     message: string;
     confirmLabel?: string;
@@ -1294,38 +1259,11 @@ export default function ClientsDashboard() {
     return "";
   }, [appointmentNotesMode, appointmentsWithNotes.length, selectedAppointment]);
 
-  const sortedAlerts = useMemo(() => {
-    return [...alerts].sort((a, b) => {
-      return parseMmddyyyy(a.deadline) - parseMmddyyyy(b.deadline);
-    });
-  }, [alerts]);
 
-  const filteredClients = useMemo(() => {
-    const normalizedQuery = searchQuery.trim().toLowerCase();
-    if (!normalizedQuery) {
-      return allClients;
-    }
-    return allClients.filter((client) =>
-      client.full_name.toLowerCase().includes(normalizedQuery)
-    );
-  }, [allClients, searchQuery]);
 
   const visiblePhotos = useMemo(() => {
     return photos.slice(0, photoVisibleCount);
   }, [photos, photoVisibleCount]);
-
-  const hasSearchQuery = searchQuery.trim().length > 0;
-  const {
-    activeIndex: searchActiveIndex,
-    setActiveIndex: setSearchActiveIndex,
-    onKeyDown: handleSearchKeyDown
-  } = useKeyboardListNavigation<Client>({
-    items: filteredClients,
-    isOpen: hasSearchQuery,
-    onSelect: (client) => {
-      void handleSelectClientFromSearch(client.id);
-    }
-  });
 
   const referredByMatches = useMemo(() => {
     const normalizedQuery = referredByQuery.trim().toLowerCase();
@@ -1527,28 +1465,16 @@ export default function ClientsDashboard() {
     serializePrescriptionDraft
   ]);
   const isCurrentPrescription = Boolean(selectedPrescription?.is_current);
-  const sortedNotes = useMemo(() => {
-    return [...notes].sort((a, b) => {
-      const aDone = a.done_at ? 1 : 0;
-      const bDone = b.done_at ? 1 : 0;
-      if (aDone !== bDone) {
-        return aDone - bDone;
-      }
-      const dateDiff =
-        parseMmddyyyy(b.date_seen ?? "") - parseMmddyyyy(a.date_seen ?? "");
-      if (dateDiff !== 0) {
-        return dateDiff;
-      }
-      return (b.id ?? 0) - (a.id ?? 0);
-    });
-  }, [notes]);
+
 
   useEffect(() => {
     void loadClients();
     void loadClientOptions();
     void loadPrescriptionTemplates();
-    void loadAlerts();
   }, []);
+
+  useEffect(() => onDataChanged((change) => { if (change.scope === "clients" && workspaceActive) { void loadClients(); void loadClientOptions(); } }), [workspaceActive]);
+  useEffect(() => { if (workspaceActive) { void loadClients(); void loadClientOptions(); } }, [workspaceActive]);
 
   useEffect(() => {
     selectedClientIdRef.current = selectedClientId;
@@ -1562,6 +1488,7 @@ export default function ClientsDashboard() {
   }, []);
 
   useEffect(() => {
+    if (!workspaceActive) return;
     const rawClientId = searchParams.get("clientId");
     if (!rawClientId) {
       return;
@@ -1575,9 +1502,10 @@ export default function ClientsDashboard() {
     }
     initialClientIdRef.current = parsedId;
     void handleSelectClient(parsedId);
-  }, [searchParams]);
+  }, [searchParams, workspaceActive]);
 
   useEffect(() => {
+    if (!workspaceActive) return;
     const newClientFlag = searchParams.get("newClient");
     if (!newClientFlag) {
       initialNewClientRef.current = null;
@@ -1600,7 +1528,7 @@ export default function ClientsDashboard() {
     const nextQuery = params.toString();
     const nextUrl = nextQuery ? `${pathname}?${nextQuery}` : pathname;
     router.replace(nextUrl);
-  }, [pathname, router, searchParams]);
+  }, [pathname, router, searchParams, workspaceActive]);
 
   useEffect(() => {
     setPhotoQrDataUrl(null);
@@ -1609,7 +1537,7 @@ export default function ClientsDashboard() {
 
   useEffect(() => {
     if (
-      !isPhotoUploadOpen ||
+      !workspaceActive || activeTab !== "photos" || !isPhotoUploadOpen ||
       photoUploadMode !== "qr" ||
       !photoUploadAppointmentId ||
       photoQrDataUrl ||
@@ -1619,7 +1547,7 @@ export default function ClientsDashboard() {
     }
     void handlePhotoQrGenerate();
   }, [
-    isPhotoUploadOpen,
+    workspaceActive, activeTab, isPhotoUploadOpen,
     photoUploadMode,
     photoUploadAppointmentId,
     photoQrDataUrl,
@@ -1635,6 +1563,8 @@ export default function ClientsDashboard() {
     setIsAppointmentFormOpen(false);
     setAppointmentNotesMode("all");
     setIsProductFormOpen(false);
+    setConfirmDialog(null);
+    confirmActionRef.current = null;
   }, [selectedClientId]);
 
   useEffect(() => {
@@ -1645,14 +1575,14 @@ export default function ClientsDashboard() {
   }, [selectedClientId, overviewMode, referredBySelected, allClients]);
 
   useEffect(() => {
-    if (overviewMode !== "edit" || overviewTab !== "info") {
+    if (!workspaceActive || overviewMode !== "edit" || overviewTab !== "info") {
       return;
     }
     const focusTimer = window.requestAnimationFrame(() => {
       primaryPhoneInputRef.current?.focus();
     });
     return () => window.cancelAnimationFrame(focusTimer);
-  }, [overviewMode, overviewTab]);
+  }, [overviewMode, overviewTab, workspaceActive]);
 
   useEffect(() => {
     if (overviewMode === "edit") {
@@ -1693,13 +1623,14 @@ export default function ClientsDashboard() {
     }) => {
       confirmActionRef.current = options.onConfirm;
       setConfirmDialog({
+        tab: activeTab,
         title: options.title,
         message: options.message,
         confirmLabel: options.confirmLabel,
         confirmDanger: options.confirmDanger
       });
     },
-    []
+    [activeTab]
   );
 
   const handleConfirmDialogCancel = () => {
@@ -1734,48 +1665,42 @@ export default function ClientsDashboard() {
     router.replace(nextUrl);
   };
 
-  const getAlertStatusClass = (status: string) => {
-    if (status.includes("Overdue")) {
-      return styles.alertStatusRed;
-    }
-    if (status.includes("Due Today")) {
-      return styles.alertStatusOrange;
-    }
-    if (status.includes("Due Tomorrow") || status.includes("Upcoming")) {
-      return styles.alertStatusYellow;
-    }
-    if (status.includes("Invalid")) {
-      return styles.alertStatusGray;
-    }
-    return styles.alertStatusGreen;
-  };
+
 
   const loadClients = async () => {
+    const requestId = ++resourceRequestsRef.current.clients;
+    const isCurrent = () => resourceRequestsRef.current.clients === requestId;
     setLoadingClients(true);
     try {
       const params = new URLSearchParams({ limit: "10000" });
       const response = await fetch(`/api/clients?${params.toString()}`);
       const data = (await response.json()) as { clients: Client[]; error?: string };
+      if (!isCurrent()) return;
       if (!response.ok) {
         throw new Error(data.error ?? "Failed to load clients");
       }
       setAllClients(data.clients ?? []);
     } catch (err) {
+      if (!isCurrent()) return;
       setNotice(err instanceof Error ? err.message : "Failed to load clients", true);
     } finally {
-      setLoadingClients(false);
+      if (isCurrent()) setLoadingClients(false);
     }
   };
 
   const loadClientOptions = async () => {
+    const requestId = ++resourceRequestsRef.current.clientOptions;
+    const isCurrent = () => resourceRequestsRef.current.clientOptions === requestId;
     try {
       const response = await fetch("/api/clients?limit=10000");
       const data = (await response.json()) as { clients: Client[]; error?: string };
+      if (!isCurrent()) return;
       if (!response.ok) {
         throw new Error(data.error ?? "Failed to load client options");
       }
       setClientOptions(data.clients ?? []);
     } catch (err) {
+      if (!isCurrent()) return;
       setNotice(
         err instanceof Error ? err.message : "Failed to load client options",
         true
@@ -1784,17 +1709,21 @@ export default function ClientsDashboard() {
   };
 
   const loadPrescriptionTemplates = async () => {
+    const requestId = ++resourceRequestsRef.current.templates;
+    const isCurrent = () => resourceRequestsRef.current.templates === requestId;
     try {
       const response = await fetch("/api/prescriptions/templates");
       const data = (await response.json()) as {
         templates?: PrescriptionTemplate[];
         error?: string;
       };
+      if (!isCurrent()) return;
       if (!response.ok) {
         throw new Error(data.error ?? "Failed to load templates");
       }
       setPrescriptionTemplates(data.templates ?? []);
     } catch (err) {
+      if (!isCurrent()) return;
       setNotice(err instanceof Error ? err.message : "Failed to load templates", true);
     }
   };
@@ -1862,8 +1791,6 @@ export default function ClientsDashboard() {
           ? `/api/clients/${client.id}/profile-picture?ts=${Date.now()}`
           : null
       );
-      setProfileUploadFile(null);
-
       const health = data.health ?? {};
       const nextHealthForm = {
         allergies: health.allergies ?? "",
@@ -1886,6 +1813,7 @@ export default function ClientsDashboard() {
         setShowBirthdayCelebration(false);
       }
     } catch (err) {
+      if (requestId !== clientDetailsRequestIdRef.current || selectedClientIdRef.current !== clientId) return;
       if (err instanceof DOMException && err.name === "AbortError") {
         return;
       }
@@ -1894,13 +1822,15 @@ export default function ClientsDashboard() {
         true
       );
     } finally {
-      if (clientDetailsRequestIdRef.current === requestId) {
+      if (clientDetailsRequestIdRef.current === requestId && selectedClientIdRef.current === clientId) {
         setLoadingClientDetails(false);
       }
     }
   };
 
   const loadAppointments = async (clientId: number) => {
+    const requestId = ++resourceRequestsRef.current.appointments;
+    const isCurrent = () => resourceRequestsRef.current.appointments === requestId && selectedClientIdRef.current === clientId;
     try {
       const response = await fetch(`/api/appointments?client_id=${clientId}`);
       const data = (await response.json()) as {
@@ -1908,16 +1838,23 @@ export default function ClientsDashboard() {
         error?: string;
       };
 
+      if (!isCurrent()) return;
       if (!response.ok) {
         throw new Error(data.error ?? "Failed to load appointments");
       }
 
+      if (selectedClientIdRef.current !== clientId) return;
       const rows = data.appointments ?? [];
+      const isNewClient = resourceClientsRef.current.appointments !== clientId;
+      resourceClientsRef.current.appointments = clientId;
       setAppointments(rows);
-      setPhotoUploadAppointmentId(rows[0] ? String(rows[0].id) : "");
-      setSelectedAppointmentId(null);
-      setAppointmentForm(EMPTY_APPOINTMENT);
+      setPhotoUploadAppointmentId((id) => rows.some((row) => String(row.id) === id) ? id : rows[0] ? String(rows[0].id) : "");
+      if (!openFormsRef.current.appointment) {
+        setSelectedAppointmentId((id) => rows.some((row) => row.id === id) ? id : null);
+        if (isNewClient) setAppointmentForm(EMPTY_APPOINTMENT);
+      }
     } catch (err) {
+      if (!isCurrent()) return;
       setNotice(
         err instanceof Error ? err.message : "Failed to load appointments",
         true
@@ -1926,6 +1863,8 @@ export default function ClientsDashboard() {
   };
 
   const loadProducts = async (clientId: number) => {
+    const requestId = ++resourceRequestsRef.current.products;
+    const isCurrent = () => resourceRequestsRef.current.products === requestId && selectedClientIdRef.current === clientId;
     setLoadingProducts(true);
     try {
       const response = await fetch(`/api/products?client_id=${clientId}`);
@@ -1934,41 +1873,52 @@ export default function ClientsDashboard() {
         error?: string;
       };
 
+      if (!isCurrent()) return;
       if (!response.ok) {
         throw new Error(data.error ?? "Failed to load products");
       }
 
+      if (selectedClientIdRef.current !== clientId) return;
       const rows = data.products ?? [];
+      const isNewClient = resourceClientsRef.current.products !== clientId;
+      resourceClientsRef.current.products = clientId;
       setProducts(rows);
-      setSelectedProductId(null);
-      setSelectedProductGroupDate(null);
-      setCollapsedProductDates({});
-      setProductForm(EMPTY_PRODUCT);
+      if (!openFormsRef.current.product) {
+        setSelectedProductId((id) => rows.some((row) => row.id === id) ? id : null);
+        setSelectedProductGroupDate((date) => rows.some((row) => row.date === date) ? date : null);
+        if (isNewClient) setProductForm(EMPTY_PRODUCT);
+      }
+      if (isNewClient) setCollapsedProductDates({});
     } catch (err) {
+      if (!isCurrent()) return;
       setNotice(
         err instanceof Error ? err.message : "Failed to load products",
         true
       );
     } finally {
-      setLoadingProducts(false);
+      if (isCurrent()) setLoadingProducts(false);
     }
   };
 
   const loadPhotos = async (clientId: number) => {
+    const requestId = ++resourceRequestsRef.current.photos;
+    const isCurrent = () => resourceRequestsRef.current.photos === requestId && selectedClientIdRef.current === clientId;
     setLoadingPhotos(true);
     try {
       const isNewClient = lastPhotosClientIdRef.current !== clientId;
-      lastPhotosClientIdRef.current = clientId;
       const response = await fetch(`/api/photos?client_id=${clientId}`);
       const data = (await response.json()) as {
         photos?: Photo[];
         error?: string;
       };
 
+      if (!isCurrent()) return;
       if (!response.ok) {
         throw new Error(data.error ?? "Failed to load photos");
       }
 
+      if (selectedClientIdRef.current !== clientId) return;
+      lastPhotosClientIdRef.current = clientId;
       const nextPhotos = data.photos ?? [];
       setPhotos(nextPhotos);
       setPhotoVisibleCount((prev) => {
@@ -1979,24 +1929,17 @@ export default function ClientsDashboard() {
         return Math.min(nextBase, nextPhotos.length || PHOTO_PAGE_SIZE);
       });
 
-      const nextSelected = selectedPhotoId
-        ? nextPhotos.find((photo) => photo.id === selectedPhotoId)
-        : null;
-      setSelectedPhotoId(nextSelected ? nextSelected.id : null);
-
-      if (compareBeforeId && !nextPhotos.some((photo) => photo.id === compareBeforeId)) {
-        setCompareBeforeId(null);
-      }
-      if (compareAfterId && !nextPhotos.some((photo) => photo.id === compareAfterId)) {
-        setCompareAfterId(null);
-      }
+      setSelectedPhotoId((id) => nextPhotos.some((photo) => photo.id === id) ? id : null);
+      setCompareBeforeId((id) => nextPhotos.some((photo) => photo.id === id) ? id : null);
+      setCompareAfterId((id) => nextPhotos.some((photo) => photo.id === id) ? id : null);
     } catch (err) {
+      if (!isCurrent()) return;
       setNotice(
         err instanceof Error ? err.message : "Failed to load photos",
         true
       );
     } finally {
-      setLoadingPhotos(false);
+      if (isCurrent()) setLoadingPhotos(false);
     }
   };
 
@@ -2004,102 +1947,51 @@ export default function ClientsDashboard() {
     clientId: number,
     options?: { selectId?: number | null }
   ) => {
+    const requestId = ++resourceRequestsRef.current.prescriptions;
+    const isCurrent = () => resourceRequestsRef.current.prescriptions === requestId && selectedClientIdRef.current === clientId;
+    const selectionAtStart = prescriptionStateRef.current.selectedId;
     setLoadingPrescriptions(true);
     try {
       const response = await fetch(`/api/prescriptions?client_id=${clientId}`);
-      const data = (await response.json()) as {
-        prescriptions?: Prescription[];
-        error?: string;
-      };
-
-      if (!response.ok) {
-        throw new Error(data.error ?? "Failed to load prescriptions");
-      }
-
+      const data = (await response.json()) as { prescriptions?: Prescription[]; error?: string };
+      if (!isCurrent()) return;
+      if (!response.ok) throw new Error(data.error ?? "Failed to load prescriptions");
       const nextPrescriptions = data.prescriptions ?? [];
       setPrescriptions(nextPrescriptions);
-
-      const requestedId = options?.selectId ?? null;
-      const requestedExists =
-        requestedId != null &&
-        nextPrescriptions.some((prescription) => prescription.id === requestedId);
-      const currentPrescription = nextPrescriptions.find(
-        (prescription) => prescription.is_current
-      );
-      const nextSelectedId = requestedExists
-        ? requestedId
-        : currentPrescription?.id ?? null;
-      const shouldHydrateCurrent =
-        !requestedExists && currentPrescription?.id != null && !isPrescriptionEditing;
-
-      if (nextSelectedId != null) {
-        setSelectedPrescriptionId(nextSelectedId);
-        setPrescriptionPreviewUrl(
-          `/api/prescriptions/${nextSelectedId}/file?ts=${Date.now()}`
-        );
-      } else {
+      const live = prescriptionStateRef.current;
+      // Updating saved records must not replace an editor opened during the fetch.
+      if (live.editing || live.selectedId !== selectionAtStart) {
+        if (live.editing && options?.selectId === live.selectedId) {
+          setPrescriptionPreviewUrl(`/api/prescriptions/${live.selectedId}/file?ts=${Date.now()}`);
+        }
+        return;
+      }
+      const requested = options?.selectId;
+      const selection = nextPrescriptions.find((item) => item.id === requested)
+        ?? nextPrescriptions.find((item) => item.id === live.selectedId)
+        ?? nextPrescriptions.find((item) => item.is_current);
+      if (!selection) {
         setSelectedPrescriptionId(null);
         setPrescriptionPreviewUrl(null);
+        return;
       }
-
-      if (shouldHydrateCurrent && currentPrescription) {
-        void handlePrescriptionSelect(currentPrescription, true, true);
+      setSelectedPrescriptionId(selection.id);
+      setPrescriptionPreviewUrl(`/api/prescriptions/${selection.id}/file?ts=${Date.now()}`);
+      if (selection.id !== live.selectedId) {
+        await handlePrescriptionSelect(selection, true, true);
       }
     } catch (err) {
-      setNotice(
-        err instanceof Error ? err.message : "Failed to load prescriptions",
-        true
-      );
+      if (isCurrent()) setNotice(err instanceof Error ? err.message : "Failed to load prescriptions", true);
     } finally {
-      setLoadingPrescriptions(false);
-    }
-  };
-
-  const loadNotes = async (clientId: number) => {
-    setLoadingNotes(true);
-    try {
-      const response = await fetch(`/api/notes?client_id=${clientId}`);
-      const data = (await response.json()) as {
-        notes?: ClientNote[];
-        error?: string;
-      };
-
-      if (!response.ok) {
-        throw new Error(data.error ?? "Failed to load notes");
-      }
-
-      setNotes(data.notes ?? []);
-      setNoteDraft({ date_seen: "", notes: "" });
-      setIsNoteFormOpen(false);
-      setEditingNoteId(null);
-      noteEditSnapshotRef.current = {};
-      setUnlockedNoteIds({});
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Failed to load notes", true);
-    } finally {
-      setLoadingNotes(false);
-    }
-  };
-
-  const loadAlerts = async () => {
-    setLoadingAlerts(true);
-    try {
-        const response = await fetch("/api/alerts");
-        const data = (await response.json()) as { alerts?: Alert[]; error?: string };
-        if (!response.ok) {
-          throw new Error(data.error ?? "Failed to load alerts");
-        }
-        setAlerts(data.alerts ?? []);
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Failed to load alerts", true);
-    } finally {
-      setLoadingAlerts(false);
+      if (isCurrent()) setLoadingPrescriptions(false);
     }
   };
 
   const handleSelectClient = async (clientId: number, skipPrompt = false) => {
-    if (!skipPrompt && isPrescriptionEditing && isPrescriptionDirty()) {
-      requestPrescriptionExit(() => handleSelectClient(clientId, true));
+    if (clientId === selectedClientIdRef.current) return;
+    if (!skipPrompt && isClientsDirty()) {
+      syncClientRoute(selectedClientIdRef.current);
+      requestClientsExit(() => handleSelectClient(clientId, true));
       return;
     }
     if (isPrescriptionEditing && !isPrescriptionDirty()) {
@@ -2117,18 +2009,11 @@ export default function ClientsDashboard() {
     setCopyTargetClientId("");
     setCopyClientQuery("");
     setCopyStartDate(getTodayDateString());
-    setAlertDeadline("");
-    setAlertNotes("");
-    handleAlertEditCancel();
-    await loadClientDetails(clientId);
-    await loadAppointments(clientId);
-    await loadProducts(clientId);
-    await loadPhotos(clientId);
-    await loadPrescriptions(clientId);
-    await loadNotes(clientId);
+    await Promise.all([loadClientDetails(clientId), loadAppointments(clientId), loadProducts(clientId), loadPhotos(clientId), loadPrescriptions(clientId)]);
   };
 
-  const handleNewClient = (initialName = "") => {
+  const handleNewClient = (initialName = "", skipPrompt = false) => {
+    if (!skipPrompt && isClientsDirty()) { requestClientsExit(() => handleNewClient(initialName, true)); return; }
     selectedClientIdRef.current = null;
     clientFormMutationIdRef.current = 0;
     clientDetailsAbortRef.current?.abort();
@@ -2167,17 +2052,9 @@ export default function ClientsDashboard() {
     setPhotoUploadKey((prev) => prev + 1);
     setPrescriptions([]);
     setSelectedPrescriptionId(null);
-    setNotes([]);
-    setNoteDraft({ date_seen: "", notes: "" });
-    setIsNoteFormOpen(false);
-    setEditingNoteId(null);
-    setUnlockedNoteIds({});
     setCopyTargetClientId("");
     setCopyClientQuery("");
     setCopyStartDate(getTodayDateString());
-    setAlertDeadline("");
-    setAlertNotes("");
-    handleAlertEditCancel();
     const draft = createPrescriptionDraft(2);
     draft.start_date = getTodayDateString();
     setPrescriptionDraft(draft);
@@ -2283,14 +2160,14 @@ export default function ClientsDashboard() {
   };
 
   useEffect(() => {
-    if (!isCopyPanelOpen) {
+    if (!workspaceActive || activeTab !== "prescriptions" || !isCopyPanelOpen) {
       return;
     }
     const frame = window.requestAnimationFrame(() => {
       copyInputRef.current?.focus();
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [isCopyPanelOpen]);
+  }, [isCopyPanelOpen, workspaceActive, activeTab]);
 
   useEffect(() => {
     if (!selectedPrescriptionId) {
@@ -2454,10 +2331,13 @@ export default function ClientsDashboard() {
         if (data.client) {
           await loadClients();
           await loadClientOptions();
-          await handleSelectClient(data.client.id);
-          await loadAlerts();
+          if (selectedClientId === data.client.id) {
+          lastSavedClientFormRef.current = { ...clientForm };
+          lastSavedReferredByValueRef.current = referredBySelected;
+        } else { await handleSelectClient(data.client.id, true); }
+        notifyDataChanged({ scope: "clients", clientId: data.client.id });
+          notifyDataChanged({ scope: "clients", clientId: selectedClientId ?? undefined });
           setNotice("Client updated.");
-          setOverviewMode("compact");
           return true;
         }
       } else {
@@ -2474,9 +2354,12 @@ export default function ClientsDashboard() {
 
         await loadClients();
         await loadClientOptions();
-        await handleSelectClient(data.client.id);
+        if (selectedClientId === data.client.id) {
+          lastSavedClientFormRef.current = { ...clientForm };
+          lastSavedReferredByValueRef.current = referredBySelected;
+        } else { await handleSelectClient(data.client.id, true); }
+        notifyDataChanged({ scope: "clients", clientId: data.client.id });
         setNotice("Client created.");
-        setOverviewMode("compact");
         return true;
       }
       return false;
@@ -2488,7 +2371,7 @@ export default function ClientsDashboard() {
 
   const handleClientSave = async (event: React.FormEvent) => {
     event.preventDefault();
-    await saveClientInfo();
+    await saveOverview();
   };
 
   const handleClientDelete = async () => {
@@ -2507,59 +2390,51 @@ export default function ClientsDashboard() {
 
       await loadClients();
       await loadClientOptions();
-      await loadAlerts();
-      handleNewClient();
+      notifyDataChanged({ scope: "clients", clientId: selectedClientId ?? undefined });
+      handleNewClient("", true);
       setNotice("Client deleted.");
     } catch (err) {
       setNotice(err instanceof Error ? err.message : "Delete failed", true);
     }
   };
 
-  const saveHealthInfo = async () => {
-    if (!selectedClientId) {
-      setNotice("Select a client before saving health info.", true);
-      return false;
-    }
-
-    try {
-      const response = await fetch(`/api/clients/${selectedClientId}/health`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(healthForm)
-      });
-      const data = (await response.json()) as { error?: string };
-      if (!response.ok) {
-        throw new Error(data.error ?? "Failed to save health info");
+  const saveOverview = async () => {
+    const healthDraft = { ...healthForm };
+    const healthChanged = JSON.stringify(healthDraft) !== JSON.stringify(lastSavedHealthFormRef.current);
+    if (!(await saveClientInfo())) return false;
+    if (healthChanged) {
+      const clientId = selectedClientIdRef.current;
+      try {
+        if (!clientId) throw new Error("Select a client before saving health information.");
+        const response = await fetch(`/api/clients/${clientId}/health`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(healthDraft) });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error ?? "Could not save health information.");
+        lastSavedHealthFormRef.current = healthDraft;
+      } catch (error) {
+        setHealthForm(healthDraft); setOverviewMode("edit");
+        setNotice(error instanceof Error ? error.message : "Could not save health information.", true);
+        return false;
       }
-      setNotice("Health info saved.");
-      lastSavedHealthFormRef.current = { ...healthForm };
-      setOverviewMode("compact");
-      return true;
-    } catch (err) {
-      setNotice(
-        err instanceof Error ? err.message : "Failed to save health info",
-        true
-      );
-      return false;
     }
+    setHealthForm(healthDraft); setOverviewMode("compact");
+    setNotice("Client information saved.");
+    return true;
   };
 
   const handleHealthSave = async (event: React.FormEvent) => {
     event.preventDefault();
-    await saveHealthInfo();
+    await saveOverview();
   };
 
   const overviewGuard = useUnsavedChangesGuard({
     isEnabled: overviewMode === "edit",
     getSnapshot: () =>
       JSON.stringify({
-        overviewTab,
         clientForm,
         healthForm,
         referredByValue
       }),
-    onSave: async () =>
-      overviewTab === "health" ? saveHealthInfo() : saveClientInfo(),
+    onSave: saveOverview,
     onDiscard: handleOverviewEditCancel
   });
 
@@ -2585,40 +2460,58 @@ export default function ClientsDashboard() {
     onDiscard: handleProductFormClose
   });
 
-  const notesGuard = useUnsavedChangesGuard({
-    isEnabled: isNoteFormOpen || editingNoteId !== null,
-    getSnapshot: () =>
-      JSON.stringify({
-        mode: isNoteFormOpen ? "create" : editingNoteId ? "edit" : "idle",
-        noteDraft,
-        editingNoteId,
-        editingNote:
-          editingNoteId !== null
-            ? notes.find((note) => note.id === editingNoteId) ?? null
-            : null
-      }),
+  const beforeCommentPending = isBeforeCommentEditing && beforeCommentDraft !== (compareBeforePhoto?.description ?? "");
+  const afterCommentPending = isAfterCommentEditing && afterCommentDraft !== (compareAfterPhoto?.description ?? "");
+  const photoDraftsPending = beforeCommentPending || afterCommentPending || Boolean(photoUploadFiles?.length);
+  const photoDraftGuard = useUnsavedChangesGuard({
+    isEnabled: true,
+    getSnapshot: () => photoDraftsPending ? JSON.stringify({
+      before: beforeCommentPending ? { id: compareBeforePhoto?.id, text: beforeCommentDraft } : null,
+      after: afterCommentPending ? { id: compareAfterPhoto?.id, text: afterCommentDraft } : null,
+      files: Array.from(photoUploadFiles ?? []).map((file) => [file.name, file.size, file.lastModified]),
+      appointment: photoUploadFiles?.length ? photoUploadAppointmentId : null
+    }) : "clean",
     onSave: async () => {
-      if (isNoteFormOpen) {
-        return saveNoteCreate();
-      }
-      if (editingNoteId !== null) {
-        const note = notes.find((item) => item.id === editingNoteId);
-        if (!note) {
-          return false;
-        }
-        return saveNoteEdit(note);
-      }
+      if (beforeCommentPending && (!compareBeforePhoto || !(await handlePhotoCommentSave(compareBeforePhoto.id, beforeCommentDraft, "before")))) return false;
+      if (afterCommentPending && (!compareAfterPhoto || !(await handlePhotoCommentSave(compareAfterPhoto.id, afterCommentDraft, "after")))) return false;
+      if (photoUploadFiles?.length && !(await handlePhotoUpload())) return false;
+      setUploadSuccess((success) => success?.kind === "photo" ? null : success);
+      closePhotoUploadModal();
       return true;
     },
     onDiscard: () => {
-      if (isNoteFormOpen) {
-        handleNoteFormCancel();
-      }
-      if (editingNoteId !== null) {
-        handleNoteEditCancel(editingNoteId);
-      }
+      discardPhotoComment("before");
+      discardPhotoComment("after");
+      setPhotoUploadFiles(null);
+      setPhotoUploadKey((value) => value + 1);
+      setUploadSuccess((success) => success?.kind === "photo" ? null : success);
+      closePhotoUploadModal();
     }
   });
+  const profileDraftGuard = useUnsavedChangesGuard({
+    isEnabled: true,
+    getSnapshot: () => profileUploadFile ? JSON.stringify([profileUploadFile.name, profileUploadFile.size, profileUploadFile.lastModified]) : "clean",
+    onSave: async () => {
+      if (profileUploadFile && !(await uploadProfileFile(profileUploadFile))) return false;
+      setUploadSuccess((success) => success?.kind === "profile" ? null : success);
+      closeProfileUploadModal();
+      return true;
+    },
+    onDiscard: () => {
+      setProfileUploadFile(null);
+      setProfileUploadKey((value) => value + 1);
+      setUploadSuccess((success) => success?.kind === "profile" ? null : success);
+      closeProfileUploadModal();
+    }
+  });
+  useEffect(() => {
+    if (!photoDraftsPending) photoDraftGuard.markSnapshot();
+  }, [photoDraftsPending]);
+  useEffect(() => {
+    if (!profileUploadFile) profileDraftGuard.markSnapshot();
+  }, [profileUploadFile]);
+
+
 
   const enterOverviewEdit = () => {
     setOverviewMode("edit");
@@ -2639,7 +2532,7 @@ export default function ClientsDashboard() {
   }, [isAppointmentFormOpen, selectedAppointmentId]);
 
   useEffect(() => {
-    if (!isAppointmentFormOpen) {
+    if (!workspaceActive || activeTab !== "appointments" || !isAppointmentFormOpen) {
       return;
     }
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
@@ -2678,7 +2571,7 @@ export default function ClientsDashboard() {
         clearTimeout(timeoutId);
       }
     };
-  }, [isAppointmentFormOpen]);
+  }, [isAppointmentFormOpen, workspaceActive, activeTab]);
 
   useEffect(() => {
     if (isProductFormOpen) {
@@ -2687,7 +2580,7 @@ export default function ClientsDashboard() {
   }, [isProductFormOpen, selectedProductId]);
 
   useEffect(() => {
-    if (!isProductFormOpen) {
+    if (!workspaceActive || activeTab !== "products" || !isProductFormOpen) {
       return;
     }
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
@@ -2726,26 +2619,14 @@ export default function ClientsDashboard() {
         clearTimeout(timeoutId);
       }
     };
-  }, [isProductFormOpen]);
+  }, [isProductFormOpen, workspaceActive, activeTab]);
 
-  useEffect(() => {
-    if (isNoteFormOpen || editingNoteId !== null) {
-      notesGuard.markSnapshot();
-    }
-  }, [isNoteFormOpen, editingNoteId]);
 
-  const handleOverviewTabSelect = (tab: OverviewTab) => {
-    if (overviewMode === "edit") {
-      if (overviewGuard.isDirty()) {
-        overviewGuard.requestExit(() => handleOverviewTabChange(tab));
-        return;
-      }
-      handleOverviewEditCancel();
-    }
-    handleOverviewTabChange(tab);
-  };
+
+  const handleOverviewTabSelect = (tab: OverviewTab) => { handleOverviewTabChange(tab); };
 
   const cancelPrescriptionEdit = () => {
+    setPrescriptionLayoutIssues([]);
     if (selectedPrescriptionId) {
       const selected = prescriptions.find(
         (prescription) => prescription.id === selectedPrescriptionId
@@ -2772,143 +2653,31 @@ export default function ClientsDashboard() {
     [isPrescriptionEditing, isPrescriptionDirty]
   );
 
-  const isClientsDirty = useCallback(() => {
-    if (overviewMode === "edit" && overviewGuard.isDirty()) {
-      return true;
-    }
-    if (isPrescriptionEditing && isPrescriptionDirty()) {
-      return true;
-    }
-    if (isAppointmentFormOpen && appointmentGuard.isDirty()) {
-      return true;
-    }
-    if (isProductFormOpen && productGuard.isDirty()) {
-      return true;
-    }
-    if (
-      (isNoteFormOpen || editingNoteId !== null) &&
-      notesGuard.isDirty()
-    ) {
-      return true;
-    }
-    return false;
-  }, [
-    overviewMode,
-    overviewGuard,
-    isPrescriptionEditing,
-    isPrescriptionDirty,
-    isAppointmentFormOpen,
-    appointmentGuard,
-    isProductFormOpen,
-    productGuard,
-    isNoteFormOpen,
-    editingNoteId,
-    notesGuard
-  ]);
+  const isClientsDirty = () => overviewGuard.isDirty() || (isPrescriptionEditing && isPrescriptionDirty()) || appointmentGuard.isDirty() || productGuard.isDirty() || photoDraftGuard.isDirty() || profileDraftGuard.isDirty() || Boolean(unsavedChanges?.getEntry("profile-note-editor")?.isDirty());
 
-  const requestClientsExit = useCallback(
-    (action: () => void) => {
-      if (overviewMode === "edit" && overviewGuard.isDirty()) {
-        overviewGuard.requestExit(action);
-        return;
-      }
-      if (isPrescriptionEditing && isPrescriptionDirty()) {
-        requestPrescriptionExit(action);
-        return;
-      }
-      if (isAppointmentFormOpen && appointmentGuard.isDirty()) {
-        appointmentGuard.requestExit(action);
-        return;
-      }
-      if (isProductFormOpen && productGuard.isDirty()) {
-        productGuard.requestExit(action);
-        return;
-      }
-      if (
-        (isNoteFormOpen || editingNoteId !== null) &&
-        notesGuard.isDirty()
-      ) {
-        notesGuard.requestExit(action);
-        return;
-      }
-      action();
-    },
-    [
-      overviewMode,
-      overviewGuard,
-      isPrescriptionEditing,
-      isPrescriptionDirty,
-      requestPrescriptionExit,
-      isAppointmentFormOpen,
-      appointmentGuard,
-      isProductFormOpen,
-      productGuard,
-      isNoteFormOpen,
-      editingNoteId,
-      notesGuard
-    ]
-  );
+  const exitContinuationRef = useRef<(action: () => void) => void>(() => {});
+  const requestClientsExit = (action: () => void) => {
+    const continueExit = () => exitContinuationRef.current(action);
+    if (overviewGuard.isDirty()) { overviewGuard.requestExit(continueExit); return; }
+    if (isPrescriptionEditing && isPrescriptionDirty()) { handleWorkspaceTabChange("prescriptions"); requestPrescriptionExit(continueExit); return; }
+    if (appointmentGuard.isDirty()) { handleWorkspaceTabChange("appointments"); appointmentGuard.requestExit(continueExit); return; }
+    if (productGuard.isDirty()) { handleWorkspaceTabChange("products"); productGuard.requestExit(continueExit); return; }
+    if (photoDraftGuard.isDirty()) { handleWorkspaceTabChange("photos"); photoDraftGuard.requestExit(continueExit); return; }
+    if (profileDraftGuard.isDirty()) { profileDraftGuard.requestExit(continueExit); return; }
+    const noteGuard = unsavedChanges?.getEntry("profile-note-editor");
+    if (noteGuard?.isDirty()) { handleWorkspaceTabChange("notes"); noteGuard.requestExit(continueExit); return; }
+    action();
+  };
+  exitContinuationRef.current = requestClientsExit;
 
   useUnsavedChangesRegistry("clients", {
     isDirty: isClientsDirty,
     requestExit: requestClientsExit
   });
 
-  const runWorkspaceTabChange = (tab: WorkspaceTab) => {
-    if (tab !== activeTab) {
-      if (isAppointmentFormOpen) {
-        handleAppointmentFormClose();
-      }
-      if (isProductFormOpen) {
-        handleProductFormClose();
-      }
-      if (isPhotoUploadOpen) {
-        closePhotoUploadModal();
-      }
-      if (isPrescriptionEditing) {
-        cancelPrescriptionEdit();
-      }
-      if (isPrescriptionShareOpen) {
-        closePrescriptionShareModal();
-      }
-      if (isNoteFormOpen) {
-        handleNoteFormCancel();
-      }
-      if (editingNoteId !== null) {
-        handleNoteEditCancel(editingNoteId);
-      }
-    }
-    handleWorkspaceTabChange(tab);
-  };
 
-  const handleWorkspaceTabSelect = (tab: WorkspaceTab) => {
-    if (tab !== activeTab) {
-      if (overviewMode === "edit" && overviewGuard.isDirty()) {
-        overviewGuard.requestExit(() => runWorkspaceTabChange(tab));
-        return;
-      }
-      if (isPrescriptionEditing && isPrescriptionDirty()) {
-        requestPrescriptionExit(() => runWorkspaceTabChange(tab));
-        return;
-      }
-      if (isAppointmentFormOpen && appointmentGuard.isDirty()) {
-        appointmentGuard.requestExit(() => runWorkspaceTabChange(tab));
-        return;
-      }
-      if (isProductFormOpen && productGuard.isDirty()) {
-        productGuard.requestExit(() => runWorkspaceTabChange(tab));
-        return;
-      }
-      if (
-        (isNoteFormOpen || editingNoteId !== null) &&
-        notesGuard.isDirty()
-      ) {
-        notesGuard.requestExit(() => runWorkspaceTabChange(tab));
-        return;
-      }
-    }
-    runWorkspaceTabChange(tab);
-  };
+
+  const handleWorkspaceTabSelect = (tab: WorkspaceTab) => { handleWorkspaceTabChange(tab); };
 
   const handleProfileFileChange = (
     event: React.ChangeEvent<HTMLInputElement>
@@ -2918,11 +2687,16 @@ export default function ClientsDashboard() {
   };
 
   const uploadProfileFile = async (file: File) => {
+    if (mediaWritesRef.current.profileUpload) {
+      setNotice("The profile photo is still uploading. Please wait before changing clients.", true);
+      return false;
+    }
     if (!selectedClientId) {
       setNotice("Select a client before uploading a profile picture.", true);
       return false;
     }
 
+    mediaWritesRef.current.profileUpload = true;
     try {
       const formData = new FormData();
       formData.append("photo", file);
@@ -2943,6 +2717,11 @@ export default function ClientsDashboard() {
         throw new Error(data.error ?? "Failed to upload profile picture");
       }
 
+      if (selectedClientIdRef.current !== selectedClientId || mediaDraftStateRef.current.profileFile !== file) {
+        setNotice("The photo was uploaded. Your newer photo selection remains unsaved.");
+        return false;
+      }
+
       setProfilePictureUrl(
         data.profile_picture
           ? `/api/clients/${selectedClientId}/profile-picture?ts=${Date.now()}`
@@ -2957,6 +2736,8 @@ export default function ClientsDashboard() {
         true
       );
       return false;
+    } finally {
+      mediaWritesRef.current.profileUpload = false;
     }
   };
 
@@ -3103,19 +2884,24 @@ export default function ClientsDashboard() {
 
   const handlePhotoUpload = async (event?: React.FormEvent) => {
     event?.preventDefault();
+    if (mediaWritesRef.current.photoUpload) {
+      setNotice("Photos are still uploading. Please wait before changing clients.", true);
+      return false;
+    }
     if (!selectedClientId) {
       setNotice("Select a client before uploading photos.", true);
-      return;
+      return false;
     }
     if (!photoUploadAppointmentId) {
       setNotice("Choose an appointment for these photos.", true);
-      return;
+      return false;
     }
     if (!photoUploadFiles || photoUploadFiles.length === 0) {
       setNotice("Choose one or more photo files.", true);
-      return;
+      return false;
     }
 
+    mediaWritesRef.current.photoUpload = true;
     try {
       const formData = new FormData();
       formData.append("client_id", String(selectedClientId));
@@ -3134,12 +2920,21 @@ export default function ClientsDashboard() {
         throw new Error(data.error ?? "Photo upload failed");
       }
 
+      if (selectedClientIdRef.current !== selectedClientId || mediaDraftStateRef.current.photoFiles !== photoUploadFiles) {
+        setNotice("The photos were uploaded. Your newer file selection remains unsaved.");
+        return false;
+      }
+
       const uploadedCount = data.uploaded ?? photoUploadFiles.length;
       setPhotoUploadFiles(null);
       setPhotoUploadKey((prev) => prev + 1);
       setUploadSuccess({ kind: "photo", count: uploadedCount });
+      return true;
     } catch (err) {
       setNotice(err instanceof Error ? err.message : "Photo upload failed", true);
+      return false;
+    } finally {
+      mediaWritesRef.current.photoUpload = false;
     }
   };
 
@@ -3275,6 +3070,11 @@ export default function ClientsDashboard() {
     comment: string,
     target: "before" | "after"
   ) => {
+    if (mediaWritesRef.current.comments.has(photoId)) {
+      setNotice("This comment is still saving. Please wait before changing clients.", true);
+      return false;
+    }
+    mediaWritesRef.current.comments.add(photoId);
     const trimmed = comment.trim();
     try {
       const response = await fetch(`/api/photos/${photoId}`, {
@@ -3291,6 +3091,11 @@ export default function ClientsDashboard() {
       if (selectedClientId) {
         await loadPhotos(selectedClientId);
       }
+      const live = mediaDraftStateRef.current;
+      if (selectedClientIdRef.current !== selectedClientId || live[target] !== comment || live[target === "before" ? "beforeId" : "afterId"] !== photoId) {
+        setNotice("The comment was saved. Your newer edits remain unsaved.");
+        return false;
+      }
       setNotice("Comment saved.");
       if (target === "before") {
         setIsBeforeCommentEditing(false);
@@ -3299,8 +3104,12 @@ export default function ClientsDashboard() {
         setIsAfterCommentEditing(false);
         setAfterCommentDraft(trimmed);
       }
+      return true;
     } catch (err) {
       setNotice(err instanceof Error ? err.message : "Photo update failed", true);
+      return false;
+    } finally {
+      mediaWritesRef.current.comments.delete(photoId);
     }
   };
 
@@ -3312,7 +3121,7 @@ export default function ClientsDashboard() {
     }
   };
 
-  const handlePhotoCommentCancel = (target: "before" | "after") => {
+  const discardPhotoComment = (target: "before" | "after") => {
     if (target === "before") {
       setIsBeforeCommentEditing(false);
       setBeforeCommentDraft(compareBeforePhoto?.description ?? "");
@@ -3320,6 +3129,17 @@ export default function ClientsDashboard() {
       setIsAfterCommentEditing(false);
       setAfterCommentDraft(compareAfterPhoto?.description ?? "");
     }
+  };
+
+  const handlePhotoCommentCancel = (target: "before" | "after") => {
+    const changed = target === "before" ? beforeCommentPending : afterCommentPending;
+    if (!changed) { discardPhotoComment(target); return; }
+    openConfirmDialog({
+      title: "Discard comment changes?",
+      message: "Only this comment's unsaved changes will be discarded.",
+      confirmLabel: "Discard",
+      onConfirm: () => discardPhotoComment(target)
+    });
   };
 
   const handlePhotoDelete = async (photo: Photo) => {
@@ -3428,117 +3248,19 @@ export default function ClientsDashboard() {
     }
   };
 
-  const handleAlertDeadlineBlur = () => {
-    setAlertDeadline((prev) => normalizeDateInput(prev));
-  };
 
-  const handleAlertCreate = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!selectedClientId) {
-      setNotice("Select a client before setting an alert.", true);
-      return;
-    }
 
-    if (!clientForm.primary_phone.trim()) {
-      setNotice("Client needs a primary phone number before alerts.", true);
-      return;
-    }
 
-    const deadline = normalizeDateInput(alertDeadline);
-    if (!deadline) {
-      setNotice("Deadline is required (MM/DD/YYYY).", true);
-      return;
-    }
 
-    try {
-      const response = await fetch("/api/alerts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          client_id: selectedClientId,
-          deadline,
-          notes: alertNotes
-        })
-      });
-      const data = (await response.json()) as { error?: string };
-      if (!response.ok) {
-        throw new Error(data.error ?? "Failed to create alert");
-      }
-      setAlertDeadline("");
-      setAlertNotes("");
-      await loadAlerts();
-      setNotice("Alert created.");
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Failed to create alert", true);
-    }
-  };
 
-  const handleAlertEditStart = (alert: Alert) => {
-    setEditingAlertId(alert.id);
-    setEditAlertDeadline(alert.deadline ?? "");
-    setEditAlertNotes(alert.notes ?? "");
-  };
 
-  const handleAlertEditCancel = () => {
-    setEditingAlertId(null);
-    setEditAlertDeadline("");
-    setEditAlertNotes("");
-  };
 
-  const handleAlertEditDeadlineBlur = () => {
-    setEditAlertDeadline((prev) => normalizeDateInput(prev));
-  };
 
-  const handleAlertUpdate = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!editingAlertId) {
-      return;
-    }
-    const deadline = normalizeDateInput(editAlertDeadline);
-    if (!deadline) {
-      setNotice("Deadline is required (MM/DD/YYYY).", true);
-      return;
-    }
 
-    try {
-      const response = await fetch(`/api/alerts/${editingAlertId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          deadline,
-          notes: editAlertNotes
-        })
-      });
-      const data = (await response.json()) as { error?: string };
-      if (!response.ok) {
-        throw new Error(data.error ?? "Failed to update alert");
-      }
-      await loadAlerts();
-      handleAlertEditCancel();
-      setNotice("Alert updated.");
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Failed to update alert", true);
-    }
-  };
 
-  const handleAlertDelete = async (alert: Alert) => {
-    try {
-      const response = await fetch(`/api/alerts/${alert.id}`, {
-        method: "DELETE"
-      });
-      const data = (await response.json()) as { error?: string };
-      if (!response.ok) {
-        throw new Error(data.error ?? "Failed to delete alert");
-      }
-      if (editingAlertId === alert.id) {
-        handleAlertEditCancel();
-      }
-      await loadAlerts();
-      setNotice("Alert deleted.");
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Failed to delete alert", true);
-    }
-  };
+
+
+
 
   const handlePrescriptionInsertColumn = (insertIndex?: number) => {
     setPrescriptionDraft((prev) => {
@@ -3609,11 +3331,10 @@ export default function ClientsDashboard() {
     field: "header" | "header2",
     value: string
   ) => {
-    const nextValue = value.slice(0, PRESCRIPTION_HEADER_MAX_LENGTH);
     setPrescriptionDraft((prev) => {
       const next = normalizePrescriptionDraft(prev, prescriptionColumnCount);
       const columns = next.columns.map((column, colIndex) =>
-        colIndex === index ? { ...column, [field]: nextValue } : column
+        colIndex === index ? { ...column, [field]: value } : column
       );
       return { ...next, columns };
     });
@@ -3625,8 +3346,6 @@ export default function ClientsDashboard() {
     field: "product",
     value: string
   ) => {
-    const maxLength = getPrescriptionProductMaxLength(prescriptionColumnCount);
-    const nextValue = value.slice(0, maxLength);
     setPrescriptionDraft((prev) => {
       const next = normalizePrescriptionDraft(prev, prescriptionColumnCount);
       const columns = next.columns.map((column, columnIndex) => {
@@ -3634,7 +3353,7 @@ export default function ClientsDashboard() {
           return column;
         }
         const rows = column.rows.map((row, index) =>
-          index === rowIndex ? { ...row, [field]: nextValue } : row
+          index === rowIndex ? { ...row, [field]: value } : row
         );
         return { ...column, rows };
       });
@@ -3786,10 +3505,8 @@ export default function ClientsDashboard() {
       return;
     }
 
-    const { colIndex, rowIndex } = highlightTarget;
-    const textarea = document.getElementById(
-      `dir-${colIndex}-${rowIndex}`
-    ) as HTMLTextAreaElement | null;
+    const { colIndex, rowIndex, field } = highlightTarget;
+    const textarea = document.getElementById(prescriptionFieldId(highlightTarget)) as HTMLTextAreaElement | null;
     if (!textarea) {
       setNotice("Select text to highlight.", true);
       return;
@@ -3802,17 +3519,45 @@ export default function ClientsDashboard() {
       textarea.focus();
       return;
     }
-    const raw =
-      prescriptionDraft.columns[colIndex]?.rows[rowIndex]?.directions ?? "";
-      const nextRaw = toggleHighlightInRaw(raw, start, end);
-      if (nextRaw === raw) {
-        return;
-      }
+    const column = prescriptionDraft.columns[colIndex];
+    const raw = field === "header" || field === "header2"
+      ? column?.[field] ?? ""
+      : column?.rows[rowIndex ?? -1]?.[field] ?? "";
+    const nextRaw = toggleHighlightInRaw(raw, start, end);
+    if (nextRaw === raw) return;
+    if (field === "header" || field === "header2") {
+      handlePrescriptionHeaderChange(colIndex, field, nextRaw);
+    } else if (rowIndex !== undefined && field === "product") {
+      handlePrescriptionRowChange(colIndex, rowIndex, "product", nextRaw);
+    } else if (rowIndex !== undefined) {
       handlePrescriptionDirectionsChange(colIndex, rowIndex, nextRaw);
-      setTimeout(() => {
-        textarea.focus();
-      }, 0);
+    }
+    requestAnimationFrame(() => {
+      if (!textarea.isConnected || textarea.getClientRects().length === 0) return;
+      textarea.focus();
+      textarea.setSelectionRange(start, end);
+    });
+  };
+
+  const focusPrescriptionLayoutIssue = (issue: PrescriptionLayoutIssue) => {
+    if (!isPrescriptionEditing) {
+      prescriptionEditSnapshotRef.current = serializePrescriptionDraft(prescriptionDraft, prescriptionColumnCount);
+      setIsPrescriptionEditing(true);
+    }
+    setPrescriptionLayoutIssues([]);
+    const target: PrescriptionHighlightTarget = {
+      colIndex: issue.column - 1,
+      rowIndex: issue.row === undefined ? undefined : issue.row - 1,
+      field: issue.field
     };
+    setHighlightTarget(target);
+    requestAnimationFrame(() => {
+      const textarea = document.getElementById(prescriptionFieldId(target)) as HTMLTextAreaElement | null;
+      if (!textarea || textarea.getClientRects().length === 0) return;
+      textarea.scrollIntoView({ block: "center", behavior: "smooth" });
+      textarea.focus({ preventScroll: true });
+    });
+  };
 
 
   const syncPrescriptionDirectionHeights = useCallback(() => {
@@ -3820,6 +3565,10 @@ export default function ClientsDashboard() {
     if (!root) {
       return;
     }
+    root.querySelectorAll<HTMLTextAreaElement>("[data-prescription-row='header']").forEach((area) => {
+      area.style.height = "auto";
+      area.style.height = `${area.scrollHeight}px`;
+    });
     const productAreas = Array.from(
       root.querySelectorAll<HTMLTextAreaElement>("[data-prescription-row='product']")
     );
@@ -3901,12 +3650,12 @@ export default function ClientsDashboard() {
   }, []);
 
   useEffect(() => {
-    if (!isPrescriptionEditing) {
+    if (!workspaceActive || activeTab !== "prescriptions" || !isPrescriptionEditing) {
       return;
     }
     const frame = window.requestAnimationFrame(syncPrescriptionDirectionHeights);
     return () => window.cancelAnimationFrame(frame);
-  }, [isPrescriptionEditing, prescriptionDraft, syncPrescriptionDirectionHeights]);
+  }, [isPrescriptionEditing, prescriptionDraft, syncPrescriptionDirectionHeights, workspaceActive, activeTab]);
 
   const handlePrescriptionSelect = async (
     prescription: Prescription,
@@ -3922,6 +3671,15 @@ export default function ClientsDashboard() {
     if (selectedPrescriptionId === prescription.id && !forceReload) {
       return;
     }
+    if (selectedClientIdRef.current !== prescription.client_id) return;
+    const requestId = ++resourceRequestsRef.current.prescriptionDetail;
+    const draftAtStart = prescriptionStateRef.current.draft;
+    const isCurrent = () => resourceRequestsRef.current.prescriptionDetail === requestId
+      && selectedClientIdRef.current === prescription.client_id
+      && prescriptionStateRef.current.selectedId === prescription.id
+      && !prescriptionStateRef.current.editing
+      && prescriptionStateRef.current.draft === draftAtStart;
+    prescriptionStateRef.current = { ...prescriptionStateRef.current, selectedId: prescription.id, editing: false };
     setSelectedPrescriptionId(prescription.id);
     setPrescriptionPreviewUrl(`/api/prescriptions/${prescription.id}/file`);
     setIsPrescriptionEditing(false);
@@ -3934,6 +3692,7 @@ export default function ClientsDashboard() {
         error?: string;
       };
 
+      if (!isCurrent()) return;
       if (!response.ok || !data.prescription) {
         throw new Error(data.error ?? "Failed to load prescription");
       }
@@ -3943,6 +3702,7 @@ export default function ClientsDashboard() {
       setPrescriptionColumnCount(draft.columns.length);
       setPrescriptionDraft(draft);
     } catch (err) {
+      if (!isCurrent()) return;
       setNotice(
         err instanceof Error ? err.message : "Failed to load prescription",
         true
@@ -3951,6 +3711,7 @@ export default function ClientsDashboard() {
   };
 
   const clearPrescriptionSelection = () => {
+    setPrescriptionLayoutIssues([]);
     setSelectedPrescriptionId(null);
     setPrescriptionPreviewUrl(null);
     setIsPrescriptionEditing(false);
@@ -3967,6 +3728,8 @@ export default function ClientsDashboard() {
       return;
     }
     setSelectedPrescriptionId(null);
+    setPrescriptionLayoutIssues([]);
+    setHighlightTarget(null);
     const draft = createPrescriptionDraft(prescriptionColumnCount);
     draft.start_date = getTodayDateString();
     setPrescriptionDraft(draft);
@@ -3979,6 +3742,7 @@ export default function ClientsDashboard() {
   };
 
   const savePrescription = async () => {
+    setPrescriptionLayoutIssues([]);
     if (!selectedClientId) {
       setNotice("Select a client before saving a prescription.", true);
       return false;
@@ -4005,7 +3769,11 @@ export default function ClientsDashboard() {
             body: JSON.stringify({ start_date: startDate, data: steps })
           }
         );
-        const data = (await response.json()) as { error?: string };
+        const data = (await response.json()) as { error?: string; issues?: PrescriptionLayoutIssue[] };
+        if (response.status === 422 && data.issues?.length) {
+          setPrescriptionLayoutIssues(data.issues);
+          return false;
+        }
         if (!response.ok) {
           throw new Error(data.error ?? "Failed to update prescription");
         }
@@ -4030,7 +3798,12 @@ export default function ClientsDashboard() {
         const data = (await response.json()) as {
           prescription?: Prescription;
           error?: string;
+          issues?: PrescriptionLayoutIssue[];
         };
+        if (response.status === 422 && data.issues?.length) {
+          setPrescriptionLayoutIssues(data.issues);
+          return false;
+        }
         if (!response.ok || !data.prescription) {
           throw new Error(data.error ?? "Failed to create prescription");
         }
@@ -4141,263 +3914,35 @@ export default function ClientsDashboard() {
     }
   };
 
-  const handleNoteDraftChange = (
-    event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>
-  ) => {
-    const { name, value } = event.target;
-    const nextValue = name === "date_seen" ? formatDateInput(value) : value;
-    setNoteDraft((prev) => ({ ...prev, [name]: nextValue }));
-  };
 
-  const handleNoteDraftNotesChange = (value: string) => {
-    setNoteDraft((prev) => ({ ...prev, notes: value }));
-  };
 
-  const handleNoteFormToggle = () => {
-    notesGuard.requestExit(() => {
-      setIsNoteFormOpen(true);
-    });
-  };
 
-  const handleNoteFormCancel = () => {
-    setNoteDraft({ date_seen: "", notes: "" });
-    setIsNoteFormOpen(false);
-    setNotesHighlightTarget(null);
-  };
 
-  const handleNotesHighlight = () => {
-    if (!notesHighlightTarget) {
-      setNotice("Select text to highlight.", true);
-      return;
-    }
 
-    const textareaId =
-      notesHighlightTarget.kind === "draft"
-        ? "note-draft"
-        : `note-${notesHighlightTarget.noteId}`;
-    const textarea = document.getElementById(
-      textareaId
-    ) as HTMLTextAreaElement | null;
-    if (!textarea) {
-      setNotice("Select text to highlight.", true);
-      return;
-    }
 
-    const start = textarea.selectionStart ?? 0;
-    const end = textarea.selectionEnd ?? start;
-    if (start === end) {
-      setNotice("Select text to highlight.", true);
-      textarea.focus();
-      return;
-    }
 
-    if (notesHighlightTarget.kind === "draft") {
-      const raw = noteDraft.notes ?? "";
-        const nextRaw = toggleHighlightInRaw(raw, start, end);
-        if (nextRaw !== raw) {
-          handleNoteDraftNotesChange(nextRaw);
-        }
-      setTimeout(() => textarea.focus(), 0);
-      return;
-    }
 
-    const note = notes.find((item) => item.id === notesHighlightTarget.noteId);
-    if (!note) {
-      setNotice("Select text to highlight.", true);
-      return;
-    }
-    const raw = note.notes ?? "";
-      const nextRaw = toggleHighlightInRaw(raw, start, end);
-      if (nextRaw !== raw) {
-        handleNoteFieldChange(note.id, "notes", nextRaw);
-      }
-      setTimeout(() => textarea.focus(), 0);
-    };
 
-  async function saveNoteCreate() {
-    if (!selectedClientId) {
-      setNotice("Select a client before adding a note.", true);
-      return false;
-    }
 
-    const trimmedDate = noteDraft.date_seen.trim();
-    const trimmedNotes = noteDraft.notes.trim();
-    if (!trimmedDate || !trimmedNotes) {
-      setNotice("Date last seen and notes are required.", true);
-      return false;
-    }
 
-    try {
-      const response = await fetch("/api/notes", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          client_id: selectedClientId,
-          date_seen: trimmedDate,
-          notes: trimmedNotes
-        })
-      });
-      const data = (await response.json()) as {
-        note?: ClientNote;
-        error?: string;
-      };
-      if (!response.ok || !data.note) {
-        throw new Error(data.error ?? "Failed to create note");
-      }
-      setNotes((prev) => [data.note as ClientNote, ...prev]);
-      setNoteDraft({ date_seen: "", notes: "" });
-      setIsNoteFormOpen(false);
-      setNotice("Note added.");
-      return true;
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Failed to add note", true);
-      return false;
-    }
-  }
 
-  const handleNoteCreate = async (event: React.FormEvent) => {
-    event.preventDefault();
-    await saveNoteCreate();
-  };
 
-  const handleNoteFieldChange = (
-    noteId: number,
-    field: "date_seen" | "notes",
-    value: string
-  ) => {
-    const nextValue = field === "date_seen" ? formatDateInput(value) : value;
-    setNotes((prev) =>
-      prev.map((note) =>
-        note.id === noteId ? { ...note, [field]: nextValue } : note
-      )
-    );
-  };
 
-  const handleNoteEdit = (noteId: number) => {
-    notesGuard.requestExit(() => {
-      if (!noteEditSnapshotRef.current[noteId]) {
-        const note = notes.find((item) => item.id === noteId);
-        if (note) {
-          noteEditSnapshotRef.current[noteId] = { ...note };
-        }
-      }
-      setEditingNoteId(noteId);
-    });
-  };
 
-  const handleNoteEditCancel = (noteId: number) => {
-    const snapshot = noteEditSnapshotRef.current[noteId];
-    if (snapshot) {
-      setNotes((prev) =>
-        prev.map((note) => (note.id === noteId ? snapshot : note))
-      );
-      delete noteEditSnapshotRef.current[noteId];
-    }
-    setEditingNoteId(null);
-    setNotesHighlightTarget(null);
-  };
 
-  async function saveNoteEdit(note: ClientNote) {
-    const trimmedDate = note.date_seen.trim();
-    const trimmedNotes = note.notes.trim();
-    if (!trimmedDate || !trimmedNotes) {
-      setNotice("Date last seen and notes are required.", true);
-      return false;
-    }
 
-    try {
-      const response = await fetch(`/api/notes/${note.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          date_seen: trimmedDate,
-          notes: trimmedNotes
-        })
-      });
-      const data = (await response.json()) as { error?: string };
-      if (!response.ok) {
-        throw new Error(data.error ?? "Failed to save note");
-      }
-      delete noteEditSnapshotRef.current[note.id];
-      setEditingNoteId(null);
-      setNotice("Note updated.");
-      return true;
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Failed to save note", true);
-      return false;
-    }
-  }
 
-  const handleNoteSave = async (note: ClientNote) => {
-    await saveNoteEdit(note);
-  };
 
-  const handleNoteToggleDone = async (note: ClientNote, checked: boolean) => {
-    const doneDate = checked ? getTodayDateString() : null;
-    try {
-      const response = await fetch(`/api/notes/${note.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ done_at: doneDate })
-      });
-      const data = (await response.json()) as { error?: string };
-      if (!response.ok) {
-        throw new Error(data.error ?? "Failed to update note status");
-      }
-      setNotes((prev) =>
-        prev.map((item) =>
-          item.id === note.id ? { ...item, done_at: doneDate } : item
-        )
-      );
-      setUnlockedNoteIds((prev) => {
-        if (!prev[note.id]) {
-          return prev;
-        }
-        const next = { ...prev };
-        delete next[note.id];
-        return next;
-      });
-      setNotice(checked ? "Marked as done." : "Done status cleared.");
-    } catch (err) {
-      setNotice(
-        err instanceof Error ? err.message : "Failed to update note",
-        true
-      );
-    }
-  };
 
-  const toggleNoteLock = (noteId: number) => {
-    setUnlockedNoteIds((prev) => ({
-      ...prev,
-      [noteId]: !prev[noteId]
-    }));
-  };
 
-  const handleNoteDelete = async (note: ClientNote) => {
-    try {
-      const response = await fetch(`/api/notes/${note.id}`, {
-        method: "DELETE"
-      });
-      const data = (await response.json()) as { error?: string };
-      if (!response.ok) {
-        throw new Error(data.error ?? "Failed to delete note");
-      }
-      setNotes((prev) => prev.filter((item) => item.id !== note.id));
-      setEditingNoteId((prev) => (prev === note.id ? null : prev));
-      delete noteEditSnapshotRef.current[note.id];
-      setUnlockedNoteIds((prev) => {
-        if (!prev[note.id]) {
-          return prev;
-        }
-        const next = { ...prev };
-        delete next[note.id];
-        return next;
-      });
-      setNotice("Note deleted.");
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Failed to delete note", true);
-    }
-  };
+
+
+
+
+
+
+
+
   const handlePrescriptionPrint = () => {
     if (!selectedPrescriptionId) {
       setNotice("Select a prescription to print.", true);
@@ -4504,7 +4049,16 @@ export default function ClientsDashboard() {
       const data = (await response.json()) as {
         prescription?: Prescription;
         error?: string;
+        issues?: PrescriptionLayoutIssue[];
       };
+      if (response.status === 422 && data.issues?.length) {
+        if (!isPrescriptionEditing) {
+          prescriptionEditSnapshotRef.current = serializePrescriptionDraft(prescriptionDraft, prescriptionColumnCount);
+          setIsPrescriptionEditing(true);
+        }
+        setPrescriptionLayoutIssues(data.issues);
+        return;
+      }
       if (!response.ok || !data.prescription) {
         throw new Error(data.error ?? "Failed to copy prescription");
       }
@@ -4663,7 +4217,7 @@ export default function ClientsDashboard() {
   };
 
   useLayoutEffect(() => {
-    if (appointmentNotesMode !== "all" || !selectedAppointmentId) {
+    if (!workspaceActive || activeTab !== "appointments" || appointmentNotesMode !== "all" || !selectedAppointmentId) {
       return;
     }
     const container = appointmentNotesBodyRef.current;
@@ -4712,8 +4266,12 @@ export default function ClientsDashboard() {
     });
     return () => {
       cancelAnimationFrame(raf);
+      if (appointmentNotesScrollRef.current !== null) {
+        cancelAnimationFrame(appointmentNotesScrollRef.current);
+        appointmentNotesScrollRef.current = null;
+      }
     };
-  }, [appointmentNotesMode, selectedAppointmentId, appointmentsWithNotes.length]);
+  }, [appointmentNotesMode, selectedAppointmentId, appointmentsWithNotes.length, workspaceActive, activeTab]);
 
   const handleAppointmentEdit = (appointment: Appointment) => {
     appointmentGuard.requestExit(() => {
@@ -5044,20 +4602,8 @@ export default function ClientsDashboard() {
     }
   };
 
-  const handleSearchClear = () => {
-    setSearchQuery("");
-    setSearchActiveIndex(-1);
-  };
-
-  const handleSearch = () => {
-    setSearchQuery((prev) => prev.trim());
-  };
-
-  const handleAddClientFromSearch = () => {
-    const trimmedName = searchQuery.trim();
-    handleNewClient(trimmedName);
-    setSearchQuery("");
-    setSearchActiveIndex(-1);
+  const handleAddClientFromSearch = (initialName: string) => {
+    handleNewClient(initialName);
     window.requestAnimationFrame(() => {
       primaryPhoneInputRef.current?.focus();
     });
@@ -5108,15 +4654,9 @@ export default function ClientsDashboard() {
     }
   };
 
-  const handleSelectClientFromSearch = async (clientId: number) => {
-    setSearchActiveIndex(-1);
-    setSearchQuery("");
-    await handleSelectClient(clientId);
-  };
-
   useEffect(() => {
     if (
-      !isPhotoUploadOpen ||
+      !workspaceActive || activeTab !== "photos" || !isPhotoUploadOpen ||
       photoUploadMode !== "qr" ||
       !selectedClientId ||
       !photoUploadAppointmentId
@@ -5150,6 +4690,7 @@ export default function ClientsDashboard() {
           throw new Error(data.error ?? "Failed to check uploaded photos");
         }
 
+        if (cancelled) return;
         const count = data.photos?.length ?? 0;
         if (qrPhotoBaselineRef.current === null) {
           qrPhotoBaselineRef.current = count;
@@ -5179,7 +4720,7 @@ export default function ClientsDashboard() {
         // Ignore polling errors and retry.
       }
 
-      qrPhotoPollTimerRef.current = window.setTimeout(poll, 2000);
+      if (!cancelled) qrPhotoPollTimerRef.current = window.setTimeout(poll, 2000);
     };
 
     qrPhotoPollTimerRef.current = window.setTimeout(poll, 1200);
@@ -5189,7 +4730,7 @@ export default function ClientsDashboard() {
       clearQrPhotoPolling();
     };
   }, [
-    clearQrPhotoPolling,
+    clearQrPhotoPolling, workspaceActive, activeTab,
     isPhotoUploadOpen,
     photoUploadAppointmentId,
     photoUploadMode,
@@ -5197,7 +4738,7 @@ export default function ClientsDashboard() {
   ]);
 
   useEffect(() => {
-    if (!isProfileUploadOpen || profileUploadMode !== "qr" || !selectedClientId) {
+    if (!workspaceActive || !isProfileUploadOpen || profileUploadMode !== "qr" || !selectedClientId) {
       clearQrProfilePolling();
       return;
     }
@@ -5215,6 +4756,7 @@ export default function ClientsDashboard() {
           { method: "HEAD", cache: "no-store" }
         );
 
+        if (cancelled) return;
         let stamp = 0;
         if (response.ok) {
           const mtimeHeader = response.headers.get("x-file-mtime");
@@ -5256,7 +4798,7 @@ export default function ClientsDashboard() {
         // Ignore polling errors and retry.
       }
 
-      qrProfilePollTimerRef.current = window.setTimeout(poll, 2000);
+      if (!cancelled) qrProfilePollTimerRef.current = window.setTimeout(poll, 2000);
     };
 
     qrProfilePollTimerRef.current = window.setTimeout(poll, 1200);
@@ -5266,7 +4808,7 @@ export default function ClientsDashboard() {
       clearQrProfilePolling();
     };
   }, [
-    clearQrProfilePolling,
+    clearQrProfilePolling, workspaceActive,
     isProfileUploadOpen,
     profileUploadMode,
     selectedClientId
@@ -5355,77 +4897,12 @@ export default function ClientsDashboard() {
       )}
       <div className={styles.topGrid}>
         <section className={`${styles.panel} ${styles.clientsPanel}`}>
-          <div className={styles.clientSearchPanel}>
-            <div className={styles.clientSearchRow}>
-              <Field>
-                <input
-                  className={styles.input}
-                  name="search"
-                  placeholder="Search client name"
-                  value={searchQuery}
-                  aria-label="Search client name"
-                  autoComplete="off"
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  spellCheck={false}
-                  onChange={(event) => {
-                    setSearchQuery(event.target.value);
-                    setSearchActiveIndex(-1);
-                  }}
-                  onKeyDown={(event) => {
-                    if (handleSearchKeyDown(event)) {
-                      return;
-                    }
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      handleSearch();
-                    }
-                  }}
-                />
-              </Field>
-            <div className={styles.clientSearchActions}>
-              <Button variant="secondary" type="button" onClick={handleSearch}>
-                Search
-              </Button>
-              <Button
-                variant="secondary"
-                type="button"
-                onClick={handleSearchClear}
-                className={styles.cancelButton}
-              >
-                Clear
-              </Button>
-              <Button type="button" onClick={handleAddClientFromSearch}>
-                Add Client
-              </Button>
-            </div>
-            </div>
-            {hasSearchQuery && (
-              <SearchMenu
-                show
-                loading={loadingClients}
-                loadingMessage="Loading clients..."
-                emptyMessage="No clients found."
-                items={filteredClients}
-                activeIndex={searchActiveIndex}
-                onActiveIndexChange={setSearchActiveIndex}
-                getKey={(client) => client.id}
-                getLabel={(client) => client.full_name}
-                getMeta={(client) => client.primary_phone || "No phone"}
-                onSelect={(client) => {
-                  void handleSelectClientFromSearch(client.id);
-                }}
-                containerClassName={styles.clientSearchResults}
-                listClassName={styles.clientSearchList}
-                itemClassName={styles.clientItem}
-                itemActiveClassName={styles.clientItemSelected}
-                labelClassName={styles.clientItemName}
-                metaClassName={styles.notice}
-                labelElement="div"
-                metaElement="div"
-              />
-            )}
-          </div>
+          <ClientSearch
+            clients={allClients}
+            loading={loadingClients}
+            onSelect={handleSelectClient}
+            onAddClient={handleAddClientFromSearch}
+          />
         </section>
         <section
           className={`${styles.panel} ${styles.overviewPanel} ${
@@ -6274,8 +5751,7 @@ export default function ClientsDashboard() {
       </div>
 
       <section className={`${styles.panel} ${styles.workspacePanel}`}>
-        {activeTab === "appointments" && (
-          <div className={styles.section}>
+        <RetainedPanel active={activeTab === "appointments"}><div className={styles.section}>
             <div className={styles.sectionHeaderRow}>
               <Tabs
                 as="nav"
@@ -6618,11 +6094,9 @@ export default function ClientsDashboard() {
                 </aside>
               </div>
             )}
-          </div>
-        )}
+          </div></RetainedPanel>
 
-        {activeTab === "products" && (
-          <div className={styles.section}>
+        <RetainedPanel active={activeTab === "products"}><div className={styles.section}>
             <div className={styles.sectionHeaderRow}>
               <Tabs
                 as="nav"
@@ -6952,11 +6426,9 @@ export default function ClientsDashboard() {
                 </aside>
               </div>
             )}
-          </div>
-        )}
+          </div></RetainedPanel>
 
-        {activeTab === "photos" && (
-          <div className={styles.section}>
+        <RetainedPanel active={activeTab === "photos"}><div className={styles.section}>
             <div className={styles.sectionHeaderRow}>
               <Tabs
                 as="nav"
@@ -6991,7 +6463,7 @@ export default function ClientsDashboard() {
             {selectedClientId && (
               <>
                 <Modal
-                  open={isPhotoUploadOpen}
+                  open={isPhotoUploadOpen && activeTab === "photos"}
                   title="Upload Photos"
                   onClose={closePhotoUploadModal}
                   portalTarget={portalTarget}
@@ -7429,306 +6901,11 @@ export default function ClientsDashboard() {
 
               </>
             )}
-          </div>
-        )}
+          </div></RetainedPanel>
 
-        {activeTab === "notes" && (
-          <div className={styles.section}>
-            <div className={styles.sectionHeaderRow}>
-              <Tabs
-                as="nav"
-                className={styles.sectionTabs}
-                value={activeTab}
-                onChange={handleWorkspaceTabSelect}
-                tabs={WORKSPACE_TABS}
-              />
-              {selectedClientId && (
-                <div className={styles.headerActions}>
-                    {(isNoteFormOpen || editingNoteId !== null) && (
-                      <Button
-                        variant="secondary"
-                        type="button"
-                        onClick={handleNotesHighlight}
-                        className={styles.highlightButton}
-                      >
-                        Highlight
-                      </Button>
-                    )}
-                  <Button
-                    type={isNoteFormOpen ? "submit" : "button"}
-                    form={isNoteFormOpen ? "note-create-form" : undefined}
-                    disabled={editingNoteId !== null}
-                    onClick={() => {
-                      if (!isNoteFormOpen) {
-                        handleNoteFormToggle();
-                      }
-                    }}
-                  >
-                    {isNoteFormOpen ? "Save Note" : "Add Note"}
-                  </Button>
-                  {isNoteFormOpen && (
-                    <Button
-                      variant="secondary"
-                      type="button"
-                      onClick={() => notesGuard.requestExit(handleNoteFormCancel)}
-                      className={styles.cancelButton}
-                    >
-                      Cancel
-                    </Button>
-                  )}
-                </div>
-              )}
-            </div>
-            {!selectedClientId && (
-              <Notice>Select a client to add notes.</Notice>
-            )}
-            {selectedClientId && (
-              <div className={styles.notesLayout}>
-                {isNoteFormOpen && (
-                  <form
-                    id="note-create-form"
-                    className={styles.notesForm}
-                    onSubmit={handleNoteCreate}
-                  >
-                    <CloseButton
-                      className={styles.notesCreateClose}
-                      onClick={() => notesGuard.requestExit(handleNoteFormCancel)}
-                      aria-label="Cancel new note"
-                      title="Cancel"
-                    />
-                    <div className={styles.notesRow}>
-                      <Field label="Date last seen">
-                        <DateInput
-                          name="date_seen"
-                          value={noteDraft.date_seen}
-                          onChange={(value) =>
-                            setNoteDraft((prev) => ({
-                              ...prev,
-                              date_seen: value
-                            }))
-                          }
-                        />
-                      </Field>
-                      <Field label="Notes">
-                        <HighlightTextarea
-                          value={noteDraft.notes}
-                          placeholder="Add appointment notes..."
-                          onChange={handleNoteDraftNotesChange}
-                          onFocus={() => setNotesHighlightTarget({ kind: "draft" })}
-                          textareaClassName={styles.notesTextarea}
-                          textareaProps={{ id: "note-draft", name: "notes" }}
-                        />
-                      </Field>
-                      <Field as="div" className={styles.notesDoneField} label="Done">
-                        <label className={styles.notesDoneToggle}>
-                          <input type="checkbox" disabled />
-                        </label>
-                      </Field>
-                    </div>
-                  </form>
-                )}
+        <RetainedPanel active={activeTab === "notes"}><div className={styles.section}><div className={styles.sectionHeaderRow}><Tabs as="nav" className={styles.sectionTabs} tabs={WORKSPACE_TABS} value={activeTab} onChange={handleWorkspaceTabSelect} /></div>{selectedClientId ? <ClientNotesPanel key={selectedClientId} clientId={selectedClientId} guardKey="profile-note-editor" /> : <Notice>Select a client to view notes.</Notice>}</div></RetainedPanel>
 
-                {loadingNotes && <Notice>Loading notes...</Notice>}
-                {!loadingNotes && sortedNotes.length === 0 && (
-                  <Notice>No notes yet.</Notice>
-                )}
-                {!loadingNotes && sortedNotes.length > 0 && (
-                  <List as="div" className={styles.notesList}>
-                    {sortedNotes.map((note) => {
-                      const isDone = Boolean(note.done_at);
-                      const isEditing = editingNoteId === note.id;
-                      const isUnlocked = unlockedNoteIds[note.id] ?? false;
-                      const doneLocked = isDone && !isUnlocked;
-                      return (
-                        <ListRow
-                          key={note.id}
-                          as="div"
-                          className={`${styles.notesItem} ${
-                            isEditing ? styles.notesItemEditing : ""
-                          }`}
-                        >
-                          {isEditing ? (
-                            <div className={`${styles.notesRow} ${styles.notesRowEditing}`}>
-                              <CloseButton
-                                className={styles.notesEditClose}
-                                onClick={() =>
-                                  notesGuard.requestExit(() =>
-                                    handleNoteEditCancel(note.id)
-                                  )
-                                }
-                                aria-label="Cancel note edit"
-                                title="Cancel"
-                              />
-                              <Field label="Date last seen">
-                                <DateInput
-                                  name="date_seen"
-                                  value={note.date_seen}
-                                  onChange={(value) =>
-                                    handleNoteFieldChange(
-                                      note.id,
-                                      "date_seen",
-                                      value
-                                    )
-                                  }
-                                />
-                              </Field>
-                              <Field label="Notes">
-                                <HighlightTextarea
-                                  value={note.notes}
-                                  placeholder="Add appointment notes..."
-                                  onChange={(value) =>
-                                    handleNoteFieldChange(note.id, "notes", value)
-                                  }
-                                  onFocus={() =>
-                                    setNotesHighlightTarget({
-                                      kind: "note",
-                                      noteId: note.id
-                                    })
-                                  }
-                                  textareaClassName={styles.notesTextarea}
-                                  textareaProps={{
-                                    id: `note-${note.id}`,
-                                    name: "notes"
-                                  }}
-                                />
-                              </Field>
-                              <Field as="div" className={styles.notesDoneField} label="Done">
-                                <LockableCheckbox
-                                  checked={isDone}
-                                  disabled={doneLocked}
-                                  label={note.done_at ?? ""}
-                                  onChange={(checked) =>
-                                    handleNoteToggleDone(note, checked)
-                                  }
-                                  lockVisible={Boolean(note.done_at)}
-                                  lockActive={isUnlocked}
-                                  onToggleLock={() => toggleNoteLock(note.id)}
-                                  lockAriaLabel={
-                                    isUnlocked
-                                      ? "Lock done status"
-                                      : "Unlock done status"
-                                  }
-                                  className={styles.notesDoneToggle}
-                                  labelClassName={styles.notesDoneLabel}
-                                  lockButtonClassName={styles.notesLockButton}
-                                  lockButtonActiveClassName={
-                                    styles.notesLockButtonUnlocked
-                                  }
-                                  lockIconClassName={styles.notesLockIcon}
-                                />
-                              </Field>
-                            </div>
-                          ) : (
-                            <div className={styles.notesView}>
-                              <div className={styles.notesViewRow}>
-                                <div className={styles.notesViewBlock}>
-                                  <div className={styles.notesViewLabel}>
-                                    Date last seen
-                                  </div>
-                                  <div className={styles.notesViewValue}>
-                                    {note.date_seen || "—"}
-                                  </div>
-                                </div>
-                                <div className={styles.notesViewBlock}>
-                                  <div className={styles.notesViewLabel}>Notes</div>
-                                  <div className={styles.notesViewText}>
-                                    {renderHighlightedValue(
-                                      formatCompactValue(note.notes ?? "")
-                                    )}
-                                  </div>
-                                </div>
-                                <div className={styles.notesDoneField}>
-                                  <div className={styles.notesViewLabel}>Done</div>
-                                  <LockableCheckbox
-                                    checked={isDone}
-                                    disabled={doneLocked}
-                                    label={note.done_at ?? ""}
-                                    onChange={(checked) =>
-                                      handleNoteToggleDone(note, checked)
-                                    }
-                                    lockVisible={Boolean(note.done_at)}
-                                    lockActive={isUnlocked}
-                                    onToggleLock={() => toggleNoteLock(note.id)}
-                                    lockAriaLabel={
-                                      isUnlocked
-                                        ? "Lock done status"
-                                        : "Unlock done status"
-                                    }
-                                    className={styles.notesDoneToggle}
-                                    labelClassName={styles.notesDoneLabel}
-                                    lockButtonClassName={styles.notesLockButton}
-                                    lockButtonActiveClassName={
-                                      styles.notesLockButtonUnlocked
-                                    }
-                                    lockIconClassName={styles.notesLockIcon}
-                                  />
-                                </div>
-                              </div>
-                            </div>
-                          )}
-                          {!isNoteFormOpen && (
-                            <div className={styles.notesActions}>
-                              {isEditing ? (
-                                <>
-                                  <Button
-                                    variant="secondary"
-                                    type="button"
-                                    onClick={() => handleNoteSave(note)}
-                                  >
-                                    Save
-                                  </Button>
-                                  <Button
-                                    variant="secondary"
-                                    type="button"
-                                    onClick={() =>
-                                      notesGuard.requestExit(() =>
-                                        handleNoteEditCancel(note.id)
-                                      )
-                                    }
-                                    className={styles.cancelButton}
-                                  >
-                                    Cancel
-                                  </Button>
-                                </>
-                              ) : (
-                                <Button
-                                  variant="secondary"
-                                  type="button"
-                                  onClick={() => handleNoteEdit(note.id)}
-                                >
-                                  Edit
-                                </Button>
-                              )}
-                              <Button
-                                variant="secondary"
-                                danger
-                                type="button"
-                                onClick={() =>
-                                  openConfirmDialog({
-                                    title: "Delete Note",
-                                    message: "Delete this note?",
-                                    confirmLabel: "Delete",
-                                    confirmDanger: true,
-                                    onConfirm: () => handleNoteDelete(note)
-                                  })
-                                }
-                              >
-                                Delete
-                              </Button>
-                            </div>
-                          )}
-                        </ListRow>
-                      );
-                    })}
-                  </List>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {activeTab === "prescriptions" && (
-          <div className={styles.section}>
+        <RetainedPanel active={activeTab === "prescriptions"}><div className={styles.section}>
             <div className={styles.sectionHeaderRow}>
               <Tabs
                 as="nav"
@@ -8121,31 +7298,43 @@ export default function ClientsDashboard() {
                                   x
                                 </IconButton>
                               </div>
-                              <input
-                                className={styles.input}
+                              <HighlightTextarea
                                 value={column.header}
                                 placeholder="Header line 1"
-                                maxLength={PRESCRIPTION_HEADER_MAX_LENGTH}
-                                onChange={(event) =>
+                                onChange={(value) =>
                                   handlePrescriptionHeaderChange(
                                     colIndex,
                                     "header",
-                                    event.target.value
+                                    value
                                   )
                                 }
+                                onFocus={() => setHighlightTarget({ colIndex, field: "header" })}
+                                textareaProps={{
+                                  id: prescriptionFieldId({ colIndex, field: "header" }),
+                                  "aria-label": `Column ${colIndex + 1}, header line 1`,
+                                  "data-prescription-row": "header",
+                                  maxLength: PRESCRIPTION_HEADER_MAX_LENGTH,
+                                  rows: 1
+                                }}
                               />
-                              <input
-                                className={styles.input}
+                              <HighlightTextarea
                                 value={column.header2}
                                 placeholder="Header line 2"
-                                maxLength={PRESCRIPTION_HEADER_MAX_LENGTH}
-                                onChange={(event) =>
+                                onChange={(value) =>
                                   handlePrescriptionHeaderChange(
                                     colIndex,
                                     "header2",
-                                    event.target.value
+                                    value
                                   )
                                 }
+                                onFocus={() => setHighlightTarget({ colIndex, field: "header2" })}
+                                textareaProps={{
+                                  id: prescriptionFieldId({ colIndex, field: "header2" }),
+                                  "aria-label": `Column ${colIndex + 1}, header line 2`,
+                                  "data-prescription-row": "header",
+                                  maxLength: PRESCRIPTION_HEADER_MAX_LENGTH,
+                                  rows: 1
+                                }}
                               />
                             </div>
                           ))}
@@ -8234,32 +7423,27 @@ export default function ClientsDashboard() {
                                       x
                                     </IconButton>
                                   </div>
-                                  <textarea
-                                    className={`${styles.textarea} ${styles.prescriptionProductTextarea}`}
-                                    data-prescription-row="product"
-                                    data-row-index={rowIndex}
-                                    data-col-index={colIndex}
+                                  <HighlightTextarea
+                                    textareaClassName={styles.prescriptionProductTextarea}
                                     placeholder="Product"
-                                    maxLength={getPrescriptionProductMaxLength(
-                                      prescriptionColumnCount
-                                    )}
                                     value={row.product}
-                                    onChange={(event) =>
+                                    onChange={(value) =>
                                       handlePrescriptionRowChange(
                                         colIndex,
                                         rowIndex,
                                         "product",
-                                        event.target.value
+                                        value
                                       )
                                     }
-                                    rows={
-                                      (row.product ?? "").length >
-                                      getPrescriptionProductWrapThreshold(
-                                        prescriptionColumnCount
-                                      )
-                                        ? 2
-                                        : 1
-                                    }
+                                    onFocus={() => setHighlightTarget({ colIndex, rowIndex, field: "product" })}
+                                    textareaProps={{
+                                      id: prescriptionFieldId({ colIndex, rowIndex, field: "product" }),
+                                      "aria-label": `Column ${colIndex + 1}, step ${rowIndex + 1}, product`,
+                                      "data-prescription-row": "product",
+                                      "data-row-index": rowIndex,
+                                      "data-col-index": colIndex,
+                                      rows: stripHighlightTokens(row.product ?? "").includes("\n") ? 2 : 1
+                                    }}
                                   />
                                   <HighlightTextarea
                                     value={row.directions ?? ""}
@@ -8272,10 +7456,11 @@ export default function ClientsDashboard() {
                                       )
                                     }
                                     onFocus={() =>
-                                      setHighlightTarget({ colIndex, rowIndex })
+                                      setHighlightTarget({ colIndex, rowIndex, field: "directions" })
                                     }
                                     textareaProps={{
-                                      id: `dir-${colIndex}-${rowIndex}`,
+                                      id: prescriptionFieldId({ colIndex, rowIndex, field: "directions" }),
+                                      "aria-label": `Column ${colIndex + 1}, step ${rowIndex + 1}, directions`,
                                       "data-prescription-row": "direction",
                                       "data-row-index": rowIndex,
                                       "data-col-index": colIndex
@@ -8356,12 +7541,11 @@ export default function ClientsDashboard() {
                 </div>
               </div>
             )}
-          </div>
-        )}
+          </div></RetainedPanel>
       </section>
 
       <ConfirmDialog
-        open={Boolean(confirmDialog)}
+        open={Boolean(confirmDialog) && confirmDialog?.tab === activeTab}
         title={confirmDialog?.title}
         message={confirmDialog?.message ?? ""}
         confirmLabel={confirmDialog?.confirmLabel}
@@ -8372,7 +7556,7 @@ export default function ClientsDashboard() {
       />
 
       <Modal
-        open={isPrescriptionExitPromptOpen}
+        open={isPrescriptionExitPromptOpen && activeTab === "prescriptions"}
         title="Unsaved Prescription"
         onClose={handlePrescriptionExitStay}
         portalTarget={portalTarget}
@@ -8401,6 +7585,27 @@ export default function ClientsDashboard() {
         </ButtonRow>
       </Modal>
 
+      <Modal
+        open={activeTab === "prescriptions" && prescriptionLayoutIssues.length > 0}
+        title="Some prescription text will not fit"
+        onClose={() => setPrescriptionLayoutIssues([])}
+        portalTarget={portalTarget}
+        className={styles.confirmModal}
+      >
+        <Notice>Your text is still in the editor. Correct these fields before saving or copying the prescription.</Notice>
+        <ul>
+          {prescriptionLayoutIssues.map((issue, index) => (
+            <li key={`${issue.column}-${issue.row ?? "header"}-${issue.field}-${index}`}>
+              <p><strong>Column {issue.column}{issue.row === undefined ? "" : `, step ${issue.row}`} — {issue.field === "header" ? "header line 1" : issue.field === "header2" ? "header line 2" : issue.field}</strong><br />{issue.message}</p>
+              <Button type="button" variant="secondary" onClick={() => focusPrescriptionLayoutIssue(issue)}>Go to field</Button>
+            </li>
+          ))}
+        </ul>
+        <ButtonRow>
+          <Button type="button" onClick={() => setPrescriptionLayoutIssues([])}>Return to editor</Button>
+        </ButtonRow>
+      </Modal>
+
       <UnsavedChangesPrompt
         open={overviewGuard.prompt.open}
         onDiscard={overviewGuard.prompt.onDiscard}
@@ -8408,27 +7613,38 @@ export default function ClientsDashboard() {
         onStay={overviewGuard.prompt.onStay}
       />
       <UnsavedChangesPrompt
-        open={appointmentGuard.prompt.open}
+        open={appointmentGuard.prompt.open && activeTab === "appointments"}
         onDiscard={appointmentGuard.prompt.onDiscard}
         onSave={appointmentGuard.prompt.onSave}
         onStay={appointmentGuard.prompt.onStay}
       />
       <UnsavedChangesPrompt
-        open={productGuard.prompt.open}
+        open={productGuard.prompt.open && activeTab === "products"}
         onDiscard={productGuard.prompt.onDiscard}
         onSave={productGuard.prompt.onSave}
         onStay={productGuard.prompt.onStay}
       />
       <UnsavedChangesPrompt
-        open={notesGuard.prompt.open}
-        onDiscard={notesGuard.prompt.onDiscard}
-        onSave={notesGuard.prompt.onSave}
-        onStay={notesGuard.prompt.onStay}
+        open={photoDraftGuard.prompt.open && activeTab === "photos"}
+        title="Unsaved photo changes"
+        message="Save the edited comments and selected photo files before changing clients?"
+        onDiscard={photoDraftGuard.prompt.onDiscard}
+        onSave={photoDraftGuard.prompt.onSave}
+        onStay={photoDraftGuard.prompt.onStay}
       />
+      <UnsavedChangesPrompt
+        open={profileDraftGuard.prompt.open}
+        title="Profile photo not uploaded"
+        message="Upload the selected profile photo before changing clients?"
+        onDiscard={profileDraftGuard.prompt.onDiscard}
+        onSave={profileDraftGuard.prompt.onSave}
+        onStay={profileDraftGuard.prompt.onStay}
+      />
+
 
       <UploadSuccessModal
         portalTarget={portalTarget}
-        open={Boolean(uploadSuccess)}
+        open={Boolean(uploadSuccess) && (uploadSuccess?.kind !== "photo" || activeTab === "photos")}
         title="Upload Complete"
         message={uploadSuccessMessage}
         onConfirm={handleUploadSuccessAcknowledge}
@@ -8445,7 +7661,7 @@ export default function ClientsDashboard() {
       )}
 
       <Modal
-        open={isPrescriptionShareOpen}
+        open={isPrescriptionShareOpen && activeTab === "prescriptions"}
         title="Send Prescription to Phone"
         onClose={closePrescriptionShareModal}
         portalTarget={portalTarget}
@@ -8497,7 +7713,7 @@ export default function ClientsDashboard() {
         </ButtonRow>
       </Modal>
 
-      {photoDragGhost && portalTarget
+      {workspaceActive && activeTab === "photos" && photoDragGhost && portalTarget
         ? createPortal(
             <div
               className={styles.photoDragGhost}

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
-import { generatePrescriptionPdf } from "@/lib/prescriptions/generatePrescription";
+import { generatePrescriptionPdf, PrescriptionLayoutError } from "@/lib/prescriptions/generatePrescription";
 import { ensureCurrentPrescriptionColumn } from "@/lib/api/ensureTables";
 
 export const runtime = "nodejs";
@@ -46,6 +46,9 @@ export async function GET(request: Request) {
 
     return NextResponse.json({ prescriptions: rows });
   } catch (error) {
+    if (error instanceof PrescriptionLayoutError) {
+      return NextResponse.json({ error: error.message, issues: error.issues }, { status: 422 });
+    }
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Unexpected error" },
       { status: 500 }
@@ -122,6 +125,9 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ prescription }, { status: 201 });
   } catch (error) {
+    if (error instanceof PrescriptionLayoutError) {
+      return NextResponse.json({ error: error.message, issues: error.issues }, { status: 422 });
+    }
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Unexpected error" },
       { status: 500 }

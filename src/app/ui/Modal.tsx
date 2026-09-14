@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import type { ReactNode } from "react";
 import styles from "../clients/clients.module.css";
 import CloseButton from "./CloseButton";
+import { useActivePanel } from "./ActivePanel";
 
 type ModalProps = {
   open: boolean;
@@ -24,6 +25,7 @@ export default function Modal({
   className
 }: ModalProps) {
   const titleId = useId();
+  const active = useActivePanel();
   const target = useMemo(() => {
     if (portalTarget !== undefined) {
       return portalTarget;
@@ -34,7 +36,7 @@ export default function Modal({
     return document.body;
   }, [portalTarget]);
 
-  if (!open || !target) {
+  if (!active || !open || !target) {
     return null;
   }
 

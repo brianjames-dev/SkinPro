@@ -4,7 +4,7 @@ import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
 import { loadSkinproPaths } from "@/lib/skinproPaths";
 import { isPathWithin } from "@/lib/fileUtils";
-import { generatePrescriptionPdf } from "@/lib/prescriptions/generatePrescription";
+import { generatePrescriptionPdf, PrescriptionLayoutError } from "@/lib/prescriptions/generatePrescription";
 
 export const runtime = "nodejs";
 
@@ -59,6 +59,9 @@ export async function GET(
       }
     });
   } catch (error) {
+    if (error instanceof PrescriptionLayoutError) {
+      return NextResponse.json({ error: error.message, issues: error.issues }, { status: 422 });
+    }
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Unexpected error" },
       { status: 500 }
@@ -168,6 +171,9 @@ export async function PATCH(
 
     return NextResponse.json({ prescription });
   } catch (error) {
+    if (error instanceof PrescriptionLayoutError) {
+      return NextResponse.json({ error: error.message, issues: error.issues }, { status: 422 });
+    }
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Unexpected error" },
       { status: 500 }
@@ -224,6 +230,9 @@ export async function DELETE(
 
     return NextResponse.json({ ok: true });
   } catch (error) {
+    if (error instanceof PrescriptionLayoutError) {
+      return NextResponse.json({ error: error.message, issues: error.issues }, { status: 422 });
+    }
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Unexpected error" },
       { status: 500 }

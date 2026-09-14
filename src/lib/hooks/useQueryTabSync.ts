@@ -1,12 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
+import { useActivePanel } from "@/app/ui/ActivePanel";
 
 type UseQueryTabSyncOptions<T extends string> = {
   key: string;
   defaultValue: T;
   values: readonly T[];
+  enabled?: boolean;
 };
 
 type UseQueryTabSyncResult<T extends string> = {
@@ -19,87 +21,83 @@ type UseQueryTabSyncResult<T extends string> = {
 export default function useQueryTabSync<T extends string>({
   key,
   defaultValue,
-  values
+  values,
+  enabled = true
 }: UseQueryTabSyncOptions<T>): UseQueryTabSyncResult<T> {
-  const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-
+  const panelActive = useActivePanel();
+  const active = panelActive && enabled;
   const resolveValue = useCallback(
-    (raw: string | null): T => {
-      if (raw && values.includes(raw as T)) {
-        return raw as T;
-      }
-      return defaultValue;
-    },
+    (raw: string | null): T =>
+      raw && values.includes(raw as T) ? raw as T : defaultValue,
     [defaultValue, values]
   );
-
-  const [value, setValue] = useState<T>(() =>
-    resolveValue(searchParams.get(key))
-  );
+  const [value, updateValue] = useState<T>(() => resolveValue(searchParams.get(key)));
   const valueRef = useRef(value);
-
-  useEffect(() => {
-    valueRef.current = value;
-  }, [value]);
+  const setValue = useCallback((next: T) => {
+    valueRef.current = next;
+    updateValue(next);
+  }, []);
 
   const syncRoute = useCallback(
     (nextValue: T, mode: "push" | "replace") => {
-      const params = new URLSearchParams(searchParams.toString());
-      params.set(key, nextValue);
-      const nextQuery = params.toString();
-      const nextUrl = nextQuery ? `${pathname}?${nextQuery}` : pathname;
-      const currentQuery = searchParams.toString();
-      const currentUrl = currentQuery ? `${pathname}?${currentQuery}` : pathname;
-      if (nextUrl === currentUrl) {
+      if (!active || window.location.pathname !== pathname) {
         return;
       }
+      // Next synchronizes its hooks with native history. Read the current URL
+      // so simultaneous overview/tab updates cannot overwrite one another.
+      const url = new URL(window.location.href);
+      if (url.searchParams.get(key) === nextValue) {
+        return;
+      }
+      url.searchParams.set(key, nextValue);
+      const nextUrl = `${url.pathname}${url.search}${url.hash}`;
       if (mode === "push") {
-        router.push(nextUrl, { scroll: false });
+        window.history.pushState(null, "", nextUrl);
       } else {
-        router.replace(nextUrl, { scroll: false });
+        window.history.replaceState(null, "", nextUrl);
       }
     },
-    [key, pathname, router, searchParams]
+    [active, key, pathname]
   );
 
-  const handleChange = useCallback(
-    (nextValue: T) => {
-      if (nextValue === valueRef.current) {
-        return;
-      }
-      setValue(nextValue);
-      syncRoute(nextValue, "push");
-    },
-    [syncRoute]
-  );
-
-  const handleReplace = useCallback(
-    (nextValue: T) => {
-      if (nextValue !== valueRef.current) {
-        setValue(nextValue);
-      }
-      syncRoute(nextValue, "replace");
-    },
-    [syncRoute]
-  );
-
-  useEffect(() => {
-    const urlValue = resolveValue(searchParams.get(key));
-    if (urlValue !== valueRef.current) {
-      setValue(urlValue);
+  const handleChange = useCallback((next: T) => {
+    if (!active || next === valueRef.current) {
       return;
     }
-    if (!searchParams.get(key)) {
-      syncRoute(valueRef.current, "replace");
-    }
-  }, [key, resolveValue, searchParams, syncRoute]);
+    setValue(next);
+    syncRoute(next, "push");
+  }, [active, setValue, syncRoute]);
 
-  return {
-    value,
-    setValue,
-    onChange: handleChange,
-    replaceValue: handleReplace
-  };
+  const handleReplace = useCallback((next: T) => {
+    if (!active) {
+      return;
+    }
+    setValue(next);
+    syncRoute(next, "replace");
+  }, [active, setValue, syncRoute]);
+
+  useEffect(() => {
+    if (!active) {
+      return;
+    }
+    const raw = searchParams.get(key);
+    // A link without a tab resumes the retained selection and canonicalizes it,
+    // so browser Back can later restore this exact tab rather than an ambiguity.
+    if (raw === null) {
+      syncRoute(valueRef.current, "replace");
+      return;
+    }
+    const next = resolveValue(raw);
+    if (next !== valueRef.current) {
+      setValue(next);
+    }
+    // Also normalizes bookmarks for retired tabs to the current default.
+    if (raw !== next) {
+      syncRoute(next, "replace");
+    }
+  }, [active, key, resolveValue, searchParams, setValue, syncRoute]);
+
+  return { value, setValue, onChange: handleChange, replaceValue: handleReplace };
 }

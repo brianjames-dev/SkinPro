@@ -42,19 +42,23 @@ export default function LockableCheckbox({
     .join(" ");
 
   return (
-    <label className={className}>
-      <input type="checkbox" checked={checked} disabled={disabled} onChange={handleChange} />
-      {label ? <span className={labelClassName}>{label}</span> : null}
+    <div className={className}>
+      <label>
+        <input type="checkbox" checked={checked} disabled={disabled} onChange={handleChange} />
+        {label ? <span className={labelClassName}>{label}</span> : null}
+      </label>
       {lockVisible && onToggleLock && (
         <button
           className={lockClasses}
           type="button"
           onClick={onToggleLock}
           aria-label={lockAriaLabel}
+          title={lockAriaLabel}
+          aria-pressed={lockActive}
         >
           <span className={lockIconClassName} aria-hidden="true" />
         </button>
       )}
-    </label>
+    </div>
   );
 }

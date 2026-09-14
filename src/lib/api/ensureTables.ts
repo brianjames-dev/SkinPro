@@ -1,18 +1,9 @@
 import type Database from "better-sqlite3";
 import { getDb } from "@/lib/db";
+import { ensureClientNotesSchema } from "@/lib/clientNotesSchema";
 
 export const ensureNotesTable = () => {
-  const db = getDb();
-  db.prepare(
-    "CREATE TABLE IF NOT EXISTS client_notes (" +
-      "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
-      "client_id INTEGER NOT NULL, " +
-      "date_seen TEXT NOT NULL, " +
-      "notes TEXT NOT NULL, " +
-      "done_at TEXT, " +
-      "created_at TEXT NOT NULL" +
-      ")"
-  ).run();
+  ensureClientNotesSchema(getDb());
 };
 
 export const ensureProductsTable = () => {
