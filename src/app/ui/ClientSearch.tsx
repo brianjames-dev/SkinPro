@@ -17,11 +17,12 @@ type ClientSearchProps = {
   clients: SearchClient[];
   loading?: boolean;
   onSelect: (clientId: number) => void | Promise<void>;
+  onClear?: () => void;
   onAddClient?: (initialName: string) => void;
 };
 
 /** Search text is independent of the caller's selected client and draft. */
-export default function ClientSearch({ clients, loading = false, onSelect, onAddClient }: ClientSearchProps) {
+export default function ClientSearch({ clients, loading = false, onSelect, onClear, onAddClient }: ClientSearchProps) {
   const [query, setQuery] = useState("");
   const matches = useMemo(() => {
     const normalized = query.trim().toLowerCase();
@@ -66,7 +67,7 @@ export default function ClientSearch({ clients, loading = false, onSelect, onAdd
       </Field>
       <div className={styles.clientSearchActions}>
         <Button variant="secondary" type="button" onClick={search}>Search</Button>
-        <Button variant="secondary" type="button" onClick={clear} className={styles.cancelButton}>Clear</Button>
+        <Button variant="secondary" type="button" onClick={() => { clear(); onClear?.(); }} className={styles.cancelButton}>Clear</Button>
         {onAddClient && <Button type="button" onClick={() => { onAddClient(query.trim()); clear(); }}>Add Client</Button>}
       </div>
     </div>

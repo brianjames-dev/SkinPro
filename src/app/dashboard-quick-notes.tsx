@@ -5,6 +5,7 @@ import Link from "next/link";
 import { notifyDataChanged, onDataChanged } from "@/lib/clientEvents";
 import { useActivePanel } from "./ui/ActivePanel";
 import Button from "./ui/Button";
+import Field from "./ui/Field";
 import ConfirmDialog from "./ui/ConfirmDialog";
 import NoteEditor from "./notes/NoteEditor";
 import HighlightedNote from "./notes/HighlightedNote";
@@ -53,6 +54,7 @@ export default function DashboardQuickNotes({ rootTabs }: { rootTabs: React.Reac
     return () => controller.abort();
   }, [active, revision]);
   const filtered = useMemo(() => records.filter((note) => `${note.full_name ?? ""} ${note.notes ?? ""} ${note.primary_phone ?? ""}`.toLowerCase().includes(query.toLowerCase())).sort((a, b) => (calendarDay(a.follow_up_date) ?? Infinity) - (calendarDay(b.follow_up_date) ?? Infinity) || a.id - b.id), [records, query]);
+  const search = () => setQuery((value) => value.trim());
   const mutate = async (remove = false) => {
     if (!selected || busy) return;
     setBusy(true); setError(null); setStatus(null);
@@ -70,8 +72,16 @@ export default function DashboardQuickNotes({ rootTabs }: { rootTabs: React.Reac
     <div className={`${styles.section} ${noteStyles.notes}`}>
       <div className={styles.sectionHeaderRow}>{rootTabs}<Button type="button" disabled={Boolean(editor)} onClick={() => { setEditor({}); setStatus(null); }}>New Quick Note</Button></div>
       {editor && <NoteEditor kind="quick" record={editor.record} guardKey="quick-note-editor" onClose={() => setEditor(null)} onSaved={() => { setEditor(null); setRevision((value) => value + 1); setStatus("Quick Note saved."); }} />}
+      <div className={styles.clientSearchRow}>
+        <Field>
+          <input className={styles.input} type="search" aria-label="Search Quick Notes" placeholder="Search clients or notes" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); search(); } }} />
+        </Field>
+        <div className={styles.clientSearchActions}>
+          <Button variant="secondary" type="button" onClick={search}>Search</Button>
+          <Button variant="secondary" type="button" onClick={() => setQuery("")} className={styles.cancelButton}>Clear</Button>
+        </div>
+      </div>
       <div className={noteStyles.actions}>
-        <input className={noteStyles.search} type="search" aria-label="Search Quick Notes" placeholder="Search clients or notes" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} value={query} onChange={(event) => setQuery(event.target.value)} />
         <Button variant="secondary" type="button" disabled={!selected || Boolean(editor) || busy} onClick={() => { if (selected) setEditor({ record: selected }); }}>Edit</Button>
         <Button variant="secondary" type="button" disabled={!selected || Boolean(editor) || busy} onClick={() => void mutate()}>Mark done</Button>
         <Button variant="secondary" danger type="button" disabled={!selected || Boolean(editor) || busy} onClick={() => setPendingDelete(true)}>Delete</Button>

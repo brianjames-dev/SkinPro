@@ -6,7 +6,7 @@
 .editor { background: #fffaf0; }
 .editor fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 16px; min-width: 0; }
 .editor label, .picker { display: grid; gap: 6px; color: var(--ink-muted, #5f5649); font-size: .9rem; font-weight: 600; }
-.editor input:not([type=checkbox]):not([type=date]), .picker input, .search { width: 100%; padding: 9px 12px; border: 1px solid var(--line, #e2d7c6); border-radius: 8px; font: inherit; color: var(--ink, #1f1b16); background: #fff; box-sizing: border-box; }
+.editor input:not([type=checkbox]):not([type=date]), .picker input { width: 100%; padding: 9px 12px; border: 1px solid var(--line, #e2d7c6); border-radius: 8px; font: inherit; color: var(--ink, #1f1b16); background: #fff; box-sizing: border-box; }
 .editor input[readonly] { background: #f4f3ee !important; }
 .fields, .contact { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; align-items: end; }
 .contact strong { align-self: center; }
@@ -27,7 +27,6 @@
 .options { position: absolute; z-index: 20; top: 100%; left: 0; right: 0; max-height: 280px; overflow: auto; border: 1px solid #e2d7c6; background: #fffdf7; border-radius: 8px; box-shadow: 0 8px 20px #0002; }
 .options button, .options span { display: block; width: 100%; text-align: left; padding: 10px 12px; border: 0; background: none; font: inherit; }
 .options button:hover, .options button[aria-selected=true] { background: #d7e9e2; }
-.search { max-width: 420px; }
 .tableWrap { overflow: auto; }
 .table { width: 100%; border-collapse: collapse; font-size: .9rem; }
 .table th { text-align: left; color: var(--ink-muted); font-size: .78rem; padding: 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }

@@ -66,6 +66,7 @@ All product decisions are confirmed in `.agent/FEATURE_PLAN.md`; completion of i
 ## 2026-09-14 — Shared search and note/directory UI refinements
 
 - Client Notes and the client workspace use one `ClientSearch` component built from the existing workspace search controls, result menu, keyboard hook and CSS. Search text is separate from selected-client state; only result selection invokes the owning view's unsaved-change guard. The workspace retains its Add Client action.
+- Follow-up: Client Notes Clear also clears the loaded client via an optional explicit Clear callback on the shared search component. The owning view uses its existing unsaved-change guard for this reset. Internal query clearing after selection does not invoke the callback; workspace Clear keeps its existing search-only behavior.
 - Existing note editors replace the read view inside the same keyed card. If a background update removes the saved record, its editor snapshot remains mounted until the user closes it, preserving unsaved work. New-note creation remains a separate form.
 - Note highlighting reuses the PDF editor's yellow button class. Done-date locking reuses the original icon component, with the icon button outside the checkbox label so unlocking cannot accidentally toggle Done.
 - Directory cells use a fixed table layout and single-line overflow. Full values render in a body-level tooltip on hover/focus, keeping row height constant and avoiding clipping by the directory's scroll container. Tooltip visibility follows the active panel.
