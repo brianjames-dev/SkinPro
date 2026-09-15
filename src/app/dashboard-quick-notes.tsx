@@ -70,7 +70,7 @@ export default function DashboardQuickNotes({ rootTabs }: { rootTabs: React.Reac
   };
   return <section className={`${styles.panel} ${styles.workspacePanel}`}>
     <div className={`${styles.section} ${noteStyles.notes}`}>
-      <div className={styles.sectionHeaderRow}>{rootTabs}<Button type="button" disabled={Boolean(editor)} onClick={() => { setEditor({}); setStatus(null); }}>New Quick Note</Button></div>
+      <div className={styles.sectionHeaderRow}>{rootTabs}{selected && <Link href={`/clients?clientId=${selected.client_id}&tab=notes`}>Open client profile</Link>}</div>
       {editor && <NoteEditor kind="quick" record={editor.record} guardKey="quick-note-editor" onClose={() => setEditor(null)} onSaved={() => { setEditor(null); setRevision((value) => value + 1); setStatus("Quick Note saved."); }} />}
       <div className={styles.clientSearchRow}>
         <Field>
@@ -79,13 +79,13 @@ export default function DashboardQuickNotes({ rootTabs }: { rootTabs: React.Reac
         <div className={styles.clientSearchActions}>
           <Button variant="secondary" type="button" onClick={search}>Search</Button>
           <Button variant="secondary" type="button" onClick={() => setQuery("")} className={styles.cancelButton}>Clear</Button>
+          <Button type="button" disabled={Boolean(editor)} onClick={() => { setEditor({}); setStatus(null); }}>New Quick Note</Button>
         </div>
       </div>
       <div className={noteStyles.actions}>
         <Button variant="secondary" type="button" disabled={!selected || Boolean(editor) || busy} onClick={() => { if (selected) setEditor({ record: selected }); }}>Edit</Button>
         <Button variant="secondary" type="button" disabled={!selected || Boolean(editor) || busy} onClick={() => void mutate()}>Mark done</Button>
         <Button variant="secondary" danger type="button" disabled={!selected || Boolean(editor) || busy} onClick={() => setPendingDelete(true)}>Delete</Button>
-        {selected && <Link href={`/clients?clientId=${selected.client_id}&tab=notes`}>Open client profile</Link>}
       </div>
       {error && <p role="alert" className={noteStyles.error}>{error}</p>}
       {status && <p role="status">{status}</p>}
