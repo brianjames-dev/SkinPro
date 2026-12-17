@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
+import { apiErrorResponse, type FieldValue, readFormFields } from "@/lib/api/validation";
 import { ensureClientsStartDateColumn } from "@/lib/api/ensureTables";
 
 export const runtime = "nodejs";
 
-const toNullableText = (value: unknown) => {
+const toNullableText = (value: FieldValue | undefined) => {
   if (typeof value !== "string") {
     return value ?? null;
   }
@@ -55,7 +56,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const body = (await request.json()) as Record<string, unknown>;
+    const body = await readFormFields(request);
     const fullName = typeof body.full_name === "string" ? body.full_name.trim() : "";
 
     if (!fullName) {
@@ -103,9 +104,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ client }, { status: 201 });
   } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Unexpected error" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error);
   }
 }

@@ -1,6 +1,6 @@
-import type Database from "better-sqlite3";
+import type { DatabaseSync } from "node:sqlite";
 
-export function ensureClientNotesSchema(db: Database.Database): void {
+export function ensureClientNotesSchema(db: DatabaseSync): void {
   db.exec(`CREATE TABLE IF NOT EXISTS client_notes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     client_id INTEGER NOT NULL,

@@ -1,7 +1,8 @@
 import fs from "fs";
 import path from "path";
 import { randomUUID } from "crypto";
-import Database from "better-sqlite3";
+import { DatabaseSync } from "node:sqlite";
+import { withTransaction } from "./transaction";
 import { isCalendarDate } from "./calendarDates";
 import { ensureClientNotesSchema } from "./clientNotesSchema";
 
@@ -15,11 +16,11 @@ export type MigrationResult = {
   issueCount?: number;
 };
 
-function tableExists(db: Database.Database, name: string): boolean {
+function tableExists(db: DatabaseSync, name: string): boolean {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
 }
 
-function isApplied(db: Database.Database): boolean {
+function isApplied(db: DatabaseSync): boolean {
   return tableExists(db, "skinpro_migrations") && Boolean(
     db.prepare("SELECT 1 FROM skinpro_migrations WHERE version = ?").get(QUICK_NOTES_MIGRATION)
   );
@@ -31,15 +32,15 @@ function isApplied(db: Database.Database): boolean {
 function createBackup(dbPath: string, backupsDir: string): string {
   fs.mkdirSync(backupsDir, { recursive: true });
   const backupPath = path.join(backupsDir, `skinpro-before-${QUICK_NOTES_MIGRATION}-${randomUUID()}.db`);
-  const reader = new Database(dbPath, { readonly: true, fileMustExist: true });
+  const reader = new DatabaseSync(dbPath, { readOnly: true });
   try {
     reader.prepare("VACUUM INTO ?").run(backupPath);
   } finally {
     reader.close();
   }
-  const backup = new Database(backupPath, { readonly: true, fileMustExist: true });
+  const backup = new DatabaseSync(backupPath, { readOnly: true });
   try {
-    if (backup.pragma("quick_check", { simple: true }) !== "ok") {
+    if (backup.prepare("PRAGMA quick_check").get()?.quick_check !== "ok") {
       throw new Error("The pre-migration database backup failed its integrity check.");
     }
   } finally {
@@ -51,12 +52,12 @@ function createBackup(dbPath: string, backupsDir: string): string {
 /** Versioned, synchronous startup migration. Retained source tables are frozen
  * after cutover so an older process cannot silently write to the retired lists. */
 export function runMigrations(
-  db: Database.Database,
+  db: DatabaseSync,
   options: { dbPath: string; backupsDir: string }
 ): MigrationResult {
   if (isApplied(db)) return { applied: false };
 
-  return db.transaction((): MigrationResult => {
+  return withTransaction(db, "IMMEDIATE", (): MigrationResult => {
     // Another app instance may have completed migration while we waited for its lock.
     if (isApplied(db)) return { applied: false };
     const backupPath = createBackup(options.dbPath, options.backupsDir);
@@ -159,5 +160,5 @@ export function runMigrations(
     db.prepare("INSERT INTO skinpro_migrations (version, applied_at, backup_path, details_json) VALUES (?, ?, ?, ?)")
       .run(QUICK_NOTES_MIGRATION, new Date().toISOString(), backupPath, JSON.stringify({ counts, issueCount }));
     return { applied: true, backupPath, counts, issueCount };
-  }).immediate();
+  });
 }

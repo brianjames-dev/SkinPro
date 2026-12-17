@@ -70,3 +70,8 @@ All product decisions are confirmed in `.agent/FEATURE_PLAN.md`; completion of i
 - Existing note editors replace the read view inside the same keyed card. If a background update removes the saved record, its editor snapshot remains mounted until the user closes it, preserving unsaved work. New-note creation remains a separate form.
 - Note highlighting reuses the PDF editor's yellow button class. Done-date locking reuses the original icon component, with the icon button outside the checkbox label so unlocking cannot accidentally toggle Done.
 - Directory cells use a fixed table layout and single-line overflow. Full values render in a body-level tooltip on hover/focus, keeping row height constant and avoiding clipping by the directory's scroll container. Tooltip visibility follows the active panel.
+
+## 2026-12-17 — Use SQLite built into Node.js
+
+- Windows Application Control blocked the external `better_sqlite3.node` binary. Use `node:sqlite` for synchronous database access, backups, tests and seeding. This supersedes the Node 20 and better-sqlite3 decision. Recommend Node 24 LTS. Node 22.16+ in the 22.x line also provides the required busy timeout and transaction state.
+- Keep the configured database, WAL mode, foreign keys and existing migration history. Open with SQLite's `mode=rw` so a missing file cannot become an empty database. Explicit transactions preserve the original lock modes and roll back failed writes.

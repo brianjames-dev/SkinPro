@@ -31,7 +31,7 @@ export async function GET(request: Request) {
     const db = getDb();
 
     const conditions: string[] = [];
-    const values: unknown[] = [];
+    const values: number[] = [];
 
     if (clientIdParam) {
       const clientId = Number(clientIdParam);

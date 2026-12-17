@@ -17,7 +17,7 @@ A local-first client management web app for estheticians and skincare profession
 
 - **Node.js** + **Next.js** (React)
 - **TypeScript**
-- **SQLite** via **better-sqlite3**
+- **SQLite** via the built-in `node:sqlite` module
 - **PDFKit** for prescriptions and **pdfjs-dist** for preview
 - **Sharp** for image processing, **qrcode** for QR links
 
@@ -30,9 +30,11 @@ A local-first client management web app for estheticians and skincare profession
 
 ## ⚡ Quick Start (Web UI)
 
+Use Node.js 24 LTS. For existing Windows installations, see the [one-time SQLite update steps](src/README.md#updating-an-existing-windows-installation).
+
 ```bash
 cd src
-npm install
+npm ci
 npm run dev:local
 ```
 

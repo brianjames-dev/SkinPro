@@ -1,4 +1,5 @@
-import type Database from "better-sqlite3";
+import type { DatabaseSync } from "node:sqlite";
+import { withTransaction } from "./transaction";
 import { calendarDateKey } from "./calendarDates";
 import { ApiError, completionDate, noteText, nullableDate, positiveId } from "./api/validation";
 
@@ -16,13 +17,13 @@ const SELECT = `SELECT q.id, q.client_id, COALESCE(c.full_name, 'Unknown client'
   q.created_at, q.source_table, q.source_id, (c.id IS NULL) AS client_missing
   FROM quick_notes q LEFT JOIN clients c ON c.id = q.client_id`;
 
-export function getQuickNote(db: Database.Database, id: number): QuickNote {
+export function getQuickNote(db: DatabaseSync, id: number): QuickNote {
   const row = db.prepare(`${SELECT} WHERE q.id = ?`).get(id) as QuickNote | undefined;
   if (!row) throw new ApiError("Quick Note not found.", 404);
   return row;
 }
 
-export function listQuickNotes(db: Database.Database, options: { clientId?: number; includeDone?: boolean } = {}): QuickNote[] {
+export function listQuickNotes(db: DatabaseSync, options: { clientId?: number; includeDone?: boolean } = {}): QuickNote[] {
   const conditions = [];
   const values: number[] = [];
   if (options.clientId !== undefined) { conditions.push("q.client_id = ?"); values.push(options.clientId); }
@@ -36,28 +37,28 @@ export function listQuickNotes(db: Database.Database, options: { clientId?: numb
   });
 }
 
-function requireClient(db: Database.Database, clientId: number): void {
+function requireClient(db: DatabaseSync, clientId: number): void {
   if (!db.prepare("SELECT 1 FROM clients WHERE id = ?").get(clientId)) throw new ApiError("Client not found.", 404);
 }
 
-export function createQuickNote(db: Database.Database, body: Record<string, unknown>): QuickNote {
+export function createQuickNote(db: DatabaseSync, body: Record<string, unknown>): QuickNote {
   const clientId = positiveId(body.client_id, "client_id");
   const initialDate = nullableDate(body.initial_date, "initial_date");
   const followUpDate = nullableDate(body.follow_up_date, "follow_up_date");
   const text = noteText(body.notes);
-  return db.transaction(() => {
+  return withTransaction(db, "IMMEDIATE", () => {
     requireClient(db, clientId);
     // Contact details come from the profile; request phone/email never overwrite them.
     const result = db.prepare(`INSERT INTO quick_notes (client_id, initial_date, follow_up_date, notes, created_at)
       VALUES (?, ?, ?, ?, ?)`).run(clientId, initialDate, followUpDate, text, new Date().toISOString());
     return getQuickNote(db, Number(result.lastInsertRowid));
-  }).immediate();
+  });
 }
 
-export function updateQuickNote(db: Database.Database, id: number, body: Record<string, unknown>): QuickNote {
+export function updateQuickNote(db: DatabaseSync, id: number, body: Record<string, unknown>): QuickNote {
   const allowed = ["client_id", "initial_date", "follow_up_date", "notes", "done", "done_at"];
   if (!allowed.some((key) => Object.prototype.hasOwnProperty.call(body, key))) throw new ApiError("No fields provided to update.");
-  return db.transaction(() => {
+  return withTransaction(db, "IMMEDIATE", () => {
     const current = getQuickNote(db, id);
     const clientId = "client_id" in body ? positiveId(body.client_id, "client_id") : current.client_id;
     if ("client_id" in body) requireClient(db, clientId);
@@ -67,9 +68,9 @@ export function updateQuickNote(db: Database.Database, id: number, body: Record<
     db.prepare(`UPDATE quick_notes SET client_id = ?, initial_date = ?, follow_up_date = ?, notes = ?, done_at = ? WHERE id = ?`)
       .run(clientId, initialDate, followUpDate, text, completionDate(body, current.done_at), id);
     return getQuickNote(db, id);
-  }).immediate();
+  });
 }
 
-export function deleteQuickNote(db: Database.Database, id: number): void {
+export function deleteQuickNote(db: DatabaseSync, id: number): void {
   if (!db.prepare("DELETE FROM quick_notes WHERE id = ?").run(id).changes) throw new ApiError("Quick Note not found.", 404);
 }

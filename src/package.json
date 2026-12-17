@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "engines": {
-    "node": ">=20 <23"
+    "node": "^22.16.0 || >=24.0.0"
   },
   "scripts": {
     "dev": "node scripts/dev-tunnel.mjs",
@@ -14,13 +14,13 @@
     "start": "next start",
     "lint": "next lint",
     "test": "node -r ./tests/register-ts.cjs --test tests/*.test.cjs tools/session-retention/store.test.mjs",
+    "test:sqlite": "node --no-addons -r ./tests/register-ts.cjs --test tests/notes-api.test.cjs tests/quick-notes.test.cjs tests/sqlite.test.cjs",
     "pdf:prototype": "node tools/pdf-prototype-2col.mjs",
     "test:session": "node --test tools/session-retention/store.test.mjs",
     "test:session:browser": "node tools/session-retention/server.mjs"
   },
   "dependencies": {
     "@napi-rs/canvas": "^0.1.66",
-    "better-sqlite3": "^9.6.0",
     "next": "^14.2.5",
     "pdfjs-dist": "^4.9.155",
     "pdfkit": "^0.15.0",
@@ -30,8 +30,7 @@
     "sharp": "^0.33.5"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "^7.6.8",
-    "@types/node": "^20.14.9",
+    "@types/node": "^24.0.0",
     "@types/pdfkit": "^0.13.6",
     "@types/qrcode": "^1.5.5",
     "@types/react": "^18.3.3",

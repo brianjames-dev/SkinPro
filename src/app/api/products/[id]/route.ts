@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
+import { apiErrorResponse, type FieldValue, readFormFields } from "@/lib/api/validation";
 import { ensureProductsTable } from "@/lib/api/ensureTables";
 
 export const runtime = "nodejs";
@@ -53,7 +54,7 @@ export async function PATCH(
 
   try {
     ensureProductsTable();
-    const body = (await request.json()) as Record<string, unknown>;
+    const body = await readFormFields(request);
     const allowedFields = [
       "date",
       "product",
@@ -63,7 +64,7 @@ export async function PATCH(
     ] as const;
 
     const updates: string[] = [];
-    const values: unknown[] = [];
+    const values: FieldValue[] = [];
 
     for (const field of allowedFields) {
       if (Object.prototype.hasOwnProperty.call(body, field)) {
@@ -97,10 +98,7 @@ export async function PATCH(
 
     return NextResponse.json({ product: entry });
   } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Unexpected error" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error);
   }
 }
 

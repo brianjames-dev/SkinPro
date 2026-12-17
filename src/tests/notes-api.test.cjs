@@ -3,23 +3,32 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const Database = require("better-sqlite3");
+const { DatabaseSync } = require("node:sqlite");
 
 test("first API access automatically migrates its configured database; note routes preserve their contracts", async (t) => {
   // This process exclusively points getDb at synthetic fixture data; no .env or user pointers are read.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "skinpro-notes-api-"));
-  const dbPath = path.join(dir, "skinpro.db");
+  const dbPath = path.join(dir, "SkinPro #1 100%.db");
   const originalDataDir = process.env.SKINPRO_DATA_DIR;
   process.env.SKINPRO_DATA_DIR = dir;
+  let db;
+  t.after(() => {
+    if (db?.isOpen) db.close();
+    if (originalDataDir === undefined) delete process.env.SKINPRO_DATA_DIR; else process.env.SKINPRO_DATA_DIR = originalDataDir;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
   fs.writeFileSync(path.join(dir, "paths.json"), JSON.stringify({ database: dbPath, photos: path.join(dir, "photos"), profile_pictures: path.join(dir, "profiles") }));
-  const seed = new Database(dbPath);
+  const { getDb } = require("../lib/db.ts");
+  assert.throws(() => getDb(), /unable to open database file/);
+  assert.equal(fs.existsSync(dbPath), false);
+  assert.equal(fs.existsSync(path.join(dir, "backups")), false);
+  const seed = new DatabaseSync(dbPath);
   seed.exec(`CREATE TABLE clients (id INTEGER PRIMARY KEY, full_name TEXT, primary_phone TEXT, email TEXT);
     INSERT INTO clients VALUES(1,'Fixture Client',NULL,NULL);
     CREATE TABLE alerts (id INTEGER PRIMARY KEY,client_id INTEGER,deadline TEXT,notes TEXT);
     INSERT INTO alerts VALUES(7,1,'10/01/2026','original reminder');`);
   assert.equal(seed.prepare("SELECT 1 FROM sqlite_master WHERE name='quick_notes'").get(), undefined);
   seed.close();
-  const { getDb } = require("../lib/db.ts");
   const quickRoutes = require("../app/api/quick-notes/route.ts");
   const quickItem = require("../app/api/quick-notes/[id]/route.ts");
   const notesRoutes = require("../app/api/notes/route.ts");
@@ -27,15 +36,13 @@ test("first API access automatically migrates its configured database; note rout
   const request = (url, method = "GET", body) => new Request(`http://localhost:3000${url}`, {
     method, ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { "Content-Type": "application/json" } })
   });
-  t.after(() => {
-    const db = getDb();
-    if (db.open) db.close();
-    if (originalDataDir === undefined) delete process.env.SKINPRO_DATA_DIR; else process.env.SKINPRO_DATA_DIR = originalDataDir;
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
 
   const initial = await quickRoutes.GET(request("/api/quick-notes"));
   assert.equal(initial.status, 200);
+  db = getDb();
+  assert.equal(db.prepare("PRAGMA journal_mode").get().journal_mode, "wal");
+  assert.equal(db.prepare("PRAGMA foreign_keys").get().foreign_keys, 1);
+  assert.equal(db.prepare("PRAGMA busy_timeout").get().timeout, 10_000);
   const first = await initial.json();
   assert.equal(first.quickNotes.length, 1);
   assert.equal(first.quickNotes[0].source_id, 7);

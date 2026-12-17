@@ -1,3 +1,4 @@
+import "./check-node.cjs";
 import { spawn } from "child_process";
 
 const tunnelRegex = /https:\/\/[a-z0-9.-]+\.trycloudflare\.com/;
