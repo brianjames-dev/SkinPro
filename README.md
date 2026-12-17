@@ -30,7 +30,9 @@ A local-first client management web app for estheticians and skincare profession
 
 ## ⚡ Quick Start (Web UI)
 
-Use Node.js 24 LTS. For existing Windows installations, see the [one-time SQLite update steps](src/README.md#updating-an-existing-windows-installation).
+On Windows, close the SkinPro server, double-click `Update_SkinPro.bat`, then open `Run_SkinPro.bat`. The [Windows launchers](src/README.md#updating-an-existing-windows-installation) handle Node.js and package setup.
+
+For manual setup, use Node.js 24 LTS.
 
 ```bash
 cd src

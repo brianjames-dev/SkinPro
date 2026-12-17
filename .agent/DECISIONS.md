@@ -75,3 +75,9 @@ All product decisions are confirmed in `.agent/FEATURE_PLAN.md`; completion of i
 
 - Windows Application Control blocked the external `better_sqlite3.node` binary. Use `node:sqlite` for synchronous database access, backups, tests and seeding. This supersedes the Node 20 and better-sqlite3 decision. Recommend Node 24 LTS. Node 22.16+ in the 22.x line also provides the required busy timeout and transaction state.
 - Keep the configured database, WAL mode, foreign keys and existing migration history. Open with SQLite's `mode=rw` so a missing file cannot become an empty database. Explicit transactions preserve the original lock modes and roll back failed writes.
+
+## 2026-12-17 — Windows update and launch
+
+- Update and Run share a setup helper. Git can replace the old batch file while it runs, so the updater keeps the original header length and Run finishes setup if Windows stops at the old end of file.
+- Reuse compatible x64 Node.js and npm, otherwise verify a pinned Node.js 24 Windows ZIP against its official SHA-256 digest and install it per user. The Windows image package needs x64. Scope PATH to the launcher and its children. Refresh the release, download URL and digest together when updating the pinned runtime.
+- Stage `npm ci` in a temporary folder and swap packages only after verifying the Next.js files. The runtime and both manifests determine when to reinstall. The updater never starts a database migration or changes Windows security settings.

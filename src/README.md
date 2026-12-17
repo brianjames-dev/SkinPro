@@ -27,13 +27,13 @@ Run
 
 ## Updating an existing Windows installation
 
-SkinPro now uses [SQLite built into Node.js](https://nodejs.org/api/sqlite.html). If Windows Application Control blocked `better_sqlite3.node`, leave the policy enabled. The update uses your existing database and data folder.
+1. Save your work and close the SkinPro server window. Closing the browser alone leaves the server running.
+2. Double-click `Update_SkinPro.bat` in the SkinPro folder and wait for it to finish. If the old updater closes after downloading the new files, continue to step 3.
+3. Double-click `Run_SkinPro.bat`. It finishes any pending setup before opening SkinPro. Check that Quick Notes loads.
 
-1. Save any open work and stop the running SkinPro server. Closing the browser alone leaves the server running.
-2. Run `Update_SkinPro.bat` once the update is available on your branch. It pulls code only.
-3. In a new Command Prompt, check `node -v`. If the version is unsupported, install [Node.js 24 LTS](https://nodejs.org/en/download) and open a new Command Prompt.
-4. In the repository's `src` folder, run `npm ci` once to refresh the installed packages.
-5. Start `Run_SkinPro.bat` and verify that Quick Notes loads and searches existing notes.
+The existing updater downloads its own replacement with Git. You do not need to edit the batch file, run terminal commands, or change Windows security settings. If setup fails, keep the error message, check your internet connection and retry the updater. If Windows blocks the runtime, ask your administrator for an approved Node.js 24 x64 installation.
+
+Both launchers use a compatible x64 Node.js and npm when available. Otherwise they download the [official Windows x64 Node.js 24 ZIP](https://nodejs.org/en/download/archive/v24.24.0), verify its pinned SHA-256 checksum and install it under `%LOCALAPPDATA%\SkinPro`. This copy is private to SkinPro. The machine-wide Node installation and PATH stay unchanged. The launchers run `npm ci` on first setup, when the runtime or package files change, or if key Next.js files are missing. Downloads are staged separately from the active packages. These steps leave the configured database and data folder in place.
 
 ## Database upgrades
 - Database upgrades ship with the application. After updating the app, its first database access automatically runs any pending migration for that installation's database. No manual database command or per-installation import script is required.

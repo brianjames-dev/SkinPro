@@ -1,17 +1,13 @@
 @echo off
-setlocal EnableDelayedExpansion
+setlocal DisableDelayedExpansion
 chcp 65001 >nul
 
-cd /d "%~dp0src"
+cd /d "%~dp0src" || exit /b 1
 
-where node >nul 2>&1
-if errorlevel 1 (
-  echo Install Node.js 24 LTS, then run npm ci in the src folder.
-  pause
-  exit /b 1
-)
-node scripts\check-node.cjs
-if errorlevel 1 (
+rem Also finish setup when the old updater only downloaded the new files.
+call scripts\windows-setup.cmd
+if not "%errorlevel%"=="0" (
+  echo SkinPro setup did not finish. Close the SkinPro server and retry Update_SkinPro.bat.
   pause
   exit /b 1
 )
@@ -44,7 +40,7 @@ start "" /b powershell -NoProfile -Command ^
   "Write-Host 'Timed out waiting for the dev server. Check this window for errors.'"
 
 if exist ".devserver.log" del ".devserver.log" >nul 2>&1
-start "" /b cmd /c "npm run dev > .devserver.log 2>&1"
+start "" /b cmd /c "npm.cmd run dev > .devserver.log 2>&1"
 powershell -NoProfile -Command "Get-Content -Path '.devserver.log' -Wait -Encoding UTF8"
 
 :open_browser
