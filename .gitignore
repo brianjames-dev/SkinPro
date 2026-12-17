@@ -61,3 +61,6 @@ out/
 src/.env.local
 src/.env.*.local
 src/.certs/
+
+# Temporary Windows dependency installs
+src/.skinpro-setup-*/

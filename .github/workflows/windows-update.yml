@@ -1,0 +1,26 @@
+name: Windows update
+
+on:
+  pull_request:
+    paths:
+      - Update_SkinPro.bat
+      - Run_SkinPro.bat
+      - 'src/scripts/windows-*'
+      - src/scripts/check-node.cjs
+      - 'src/tests/windows-*'
+      - 'src/package*.json'
+      - .github/workflows/windows-update.yml
+
+permissions:
+  contents: read
+
+jobs:
+  windows-update:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the Windows updater
+        run: node src/tests/windows-update.cjs
