@@ -1,5 +1,7 @@
 @echo off
 rem Called from src in the launcher's setlocal scope. Keep PATH for npm and Next.
+rem Let Windows PowerShell find its built-in modules even when started from PowerShell 7.
+set "PSModulePath="
 node.exe -e "require('./scripts/check-node.cjs'); if (process.arch !== 'x64') process.exit(1)" >nul 2>&1 || goto portable
 where npm.cmd >nul 2>&1
 if not errorlevel 1 goto packages
@@ -36,7 +38,7 @@ rem Official digest from https://nodejs.org/dist/v24.24.0/SHASUMS256.txt
 set "EXPECTED_SHA=97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc"
 "%SystemRoot%\System32\curl.exe" --fail --location --proto "=https" --retry 2 --connect-timeout 20 --max-time 300 --output "%ARCHIVE%" "https://nodejs.org/dist/v24.24.0/%NODE_RELEASE%.zip"
 if not "%errorlevel%"=="0" goto install_failed
-powershell.exe -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; if ((Get-FileHash -LiteralPath $env:ARCHIVE -Algorithm SHA256).Hash -ne $env:EXPECTED_SHA) { Write-Error 'Node.js download failed verification.' }"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; if ((Get-FileHash -LiteralPath $env:ARCHIVE -Algorithm SHA256).Hash -ne $env:EXPECTED_SHA) { Write-Error 'Node.js download failed verification.' }"
 if not "%errorlevel%"=="0" goto install_failed
 "%SystemRoot%\System32\tar.exe" -xf "%ARCHIVE%" -C "%STAGE%"
 if not "%errorlevel%"=="0" goto install_failed
