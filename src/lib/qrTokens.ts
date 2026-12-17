@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { getDb } from "@/lib/db";
+import { withTransaction } from "@/lib/transaction";
 import { ensureUploadTokensTable } from "@/lib/api/ensureTables";
 
 export type UploadTokenMode = "photo" | "profile";
@@ -89,7 +90,7 @@ export const consumeUploadToken = (token: string): UploadTokenInfo | null => {
   const db = getDb();
   const now = Date.now();
 
-  const consume = db.transaction(() => {
+  return withTransaction(db, "DEFERRED", () => {
     const row = db
       .prepare(
         "SELECT token, mode, client_id, appointment_id, expires_at, used_at " +
@@ -114,8 +115,6 @@ export const consumeUploadToken = (token: string): UploadTokenInfo | null => {
 
     return rowToInfo(row);
   });
-
-  return consume();
 };
 
 /** @deprecated Prefer consumeUploadToken for single-use enforcement. */

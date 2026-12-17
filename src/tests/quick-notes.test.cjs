@@ -4,8 +4,9 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-const Database = require("better-sqlite3");
+const { DatabaseSync } = require("node:sqlite");
 const { runMigrations, QUICK_NOTES_MIGRATION } = require("../lib/migrations.ts");
+const { withTransaction } = require("../lib/transaction.ts");
 const quick = require("../lib/quickNotes.ts");
 const ordinary = require("../lib/clientNotes.ts");
 const { deleteClientNotesAndReminders } = require("../lib/clientNoteCleanup.ts");
@@ -14,8 +15,8 @@ const { isCalendarDate, calendarDateKey, todayCalendarDate } = require("../lib/c
 function fixture(t, { legacy = false, empty = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "skinpro-notes-test-"));
   const dbPath = path.join(dir, "skinpro.db");
-  const db = new Database(dbPath);
-  db.pragma("journal_mode = WAL");
+  const db = new DatabaseSync(dbPath);
+  db.exec("PRAGMA journal_mode = WAL");
   db.exec(`CREATE TABLE clients (id INTEGER PRIMARY KEY, full_name TEXT, primary_phone TEXT, email TEXT);
     INSERT INTO clients VALUES (1, 'Fixture One', '555-0101', 'one@example.invalid'), (2, 'Fixture Two', NULL, NULL);`);
   if (!empty) {
@@ -31,7 +32,7 @@ function fixture(t, { legacy = false, empty = false } = {}) {
         (2,2,'09/11/2026',''${legacy ? "" : ",NULL"});
       INSERT INTO client_notes VALUES (1,1,'09/01/2026','existing note','09/02/2026','2026-09-01T16:00:00.000Z');`);
   }
-  t.after(() => { if (db.open) db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => { if (db.isOpen) db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   return { db, dir, options: { dbPath, backupsDir: path.join(dir, "backups") } };
 }
 
@@ -56,13 +57,13 @@ test("migration preserves each source and committed WAL data, reconciles fields,
       assert.equal(row.follow_up_date, table === "alerts" ? source.deadline : source.follow_up_date);
       assert.equal(row.created_at, null);
       assert.equal(row.done_at, null);
-      assert.deepEqual(JSON.parse(row.source_payload), source);
+      assert.deepEqual(JSON.parse(row.source_payload), { ...source });
     }
   }
   assert.equal(quick.listQuickNotes(db).find((row) => row.client_id === 999).client_missing, 1);
   const preserved = db.prepare("SELECT * FROM client_notes").get();
-  assert.deepEqual(preserved, { ...before.notes[0], follow_up_date: null });
-  const backup = new Database(result.backupPath, { readonly: true });
+  assert.deepEqual({ ...preserved }, { ...before.notes[0], follow_up_date: null });
+  const backup = new DatabaseSync(result.backupPath, { readOnly: true });
   assert.deepEqual(backup.prepare("SELECT * FROM alerts ORDER BY id").all(), before.alerts);
   assert.equal(backup.prepare("SELECT 1 FROM sqlite_master WHERE name='quick_notes'").get(), undefined);
   assert.equal(backup.prepare("PRAGMA table_info(client_notes)").all().some((column) => column.name === "follow_up_date"), false);
@@ -118,11 +119,11 @@ test("an interrupted import rolls back DDL/data/version and a retry imports once
 
 test("two app instances share one migration and one consistent backup", async (t) => {
   const { db, options } = fixture(t);
-  const code = `const Database=require('better-sqlite3'); const {runMigrations}=require('./lib/migrations.ts');
-    const o=JSON.parse(process.argv[1]); const d=new Database(o.dbPath,{timeout:10000});
+  const code = `const { DatabaseSync } = require('node:sqlite'); const {runMigrations}=require('./lib/migrations.ts');
+    const o=JSON.parse(process.argv[1]); const d=new DatabaseSync(o.dbPath,{timeout:10000});
     console.log(JSON.stringify(runMigrations(d,o))); d.close();`;
   const run = () => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ["-r", "./tests/register-ts.cjs", "-e", code, JSON.stringify(options)], { cwd: path.resolve(__dirname, "..") });
+    const child = spawn(process.execPath, ["--no-addons", "-r", "./tests/register-ts.cjs", "-e", code, JSON.stringify(options)], { cwd: path.resolve(__dirname, "..") });
     let output = "", error = "";
     child.stdout.on("data", (data) => output += data);
     child.stderr.on("data", (data) => error += data);
@@ -200,14 +201,15 @@ test("ordinary note dates stay independent and completion edits preserve creatio
 test("client deletion cleans canonical/history and retired FK rows atomically, reinstating guards", (t) => {
   const { db, options } = fixture(t);
   runMigrations(db, options);
-  assert.equal(db.pragma("foreign_keys", { simple: true }), 1);
-  assert.throws(() => db.transaction(() => { deleteClientNotesAndReminders(db, 1); throw new Error("abort deletion"); })(), /abort deletion/);
+  assert.equal(db.prepare("PRAGMA foreign_keys").get().foreign_keys, 1);
+  assert.throws(() => deleteClientNotesAndReminders(db, 1), /requires a database transaction/);
+  assert.throws(() => withTransaction(db, "DEFERRED", () => { deleteClientNotesAndReminders(db, 1); throw new Error("abort deletion"); }), /abort deletion/);
   assert.equal(db.prepare("SELECT count(*) n FROM alerts WHERE client_id=1").get().n, 2);
   assert.throws(() => db.exec("DELETE FROM alerts WHERE id=1"), /migrated to Quick Notes/);
-  db.transaction(() => {
+  withTransaction(db, "DEFERRED", () => {
     deleteClientNotesAndReminders(db, 1);
     db.prepare("DELETE FROM clients WHERE id=1").run();
-  })();
+  });
   for (const table of ["quick_notes", "client_notes", "alerts", "maintenance"]) {
     assert.equal(db.prepare(`SELECT count(*) n FROM ${table} WHERE client_id=1`).get().n, 0);
   }

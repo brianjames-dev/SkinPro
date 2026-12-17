@@ -1,10 +1,10 @@
-import type Database from "better-sqlite3";
+import type { DatabaseSync } from "node:sqlite";
 
 /** Part of the client-delete transaction, including retired rows that may still
  * have ON DELETE CASCADE references. SQLite's write transaction keeps the
  * temporary trigger change invisible to any concurrent writer. */
-export function deleteClientNotesAndReminders(db: Database.Database, clientId: number): void {
-  if (!db.inTransaction) throw new Error("Client note cleanup requires a database transaction.");
+export function deleteClientNotesAndReminders(db: DatabaseSync, clientId: number): void {
+  if (!db.isTransaction) throw new Error("Client note cleanup requires a database transaction.");
   db.prepare("DELETE FROM client_notes WHERE client_id = ?").run(clientId);
   db.prepare("DELETE FROM quick_notes WHERE client_id = ?").run(clientId);
   for (const table of ["alerts", "maintenance"] as const) {

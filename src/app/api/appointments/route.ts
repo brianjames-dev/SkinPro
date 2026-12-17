@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
+import { apiErrorResponse, readFormFields } from "@/lib/api/validation";
 
 export const runtime = "nodejs";
 
@@ -52,7 +53,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const body = (await request.json()) as Record<string, unknown>;
+    const body = await readFormFields(request);
     const clientId = Number(body.client_id);
     const date = typeof body.date === "string" ? body.date.trim() : "";
     const type = typeof body.type === "string" ? body.type.trim() : "";
@@ -93,9 +94,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ appointment }, { status: 201 });
   } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Unexpected error" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error);
   }
 }

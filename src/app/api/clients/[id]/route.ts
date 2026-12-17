@@ -1,12 +1,14 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
+import { apiErrorResponse, type FieldValue, readFormFields } from "@/lib/api/validation";
+import { withTransaction } from "@/lib/transaction";
 import { deleteClientAssets } from "@/lib/clientAssets";
 import { ensureClientsStartDateColumn, ensureNotesTable, ensureProductsTable } from "@/lib/api/ensureTables";
 import { deleteClientNotesAndReminders } from "@/lib/clientNoteCleanup";
 
 export const runtime = "nodejs";
 
-const toNullableText = (value: unknown) => {
+const toNullableText = (value: FieldValue | undefined) => {
   if (typeof value !== "string") {
     return value ?? null;
   }
@@ -63,7 +65,7 @@ export async function PATCH(
   }
 
   try {
-    const body = (await request.json()) as Record<string, unknown>;
+    const body = await readFormFields(request);
     const allowedFields = [
       "full_name",
       "gender",
@@ -82,7 +84,7 @@ export async function PATCH(
     ] as const;
 
     const updates: string[] = [];
-    const values: unknown[] = [];
+    const values: FieldValue[] = [];
 
     for (const field of allowedFields) {
       if (Object.prototype.hasOwnProperty.call(body, field)) {
@@ -116,10 +118,7 @@ export async function PATCH(
 
     return NextResponse.json({ client });
   } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Unexpected error" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error);
   }
 }
 
@@ -147,7 +146,7 @@ export async function DELETE(
       return NextResponse.json({ error: "Client not found" }, { status: 404 });
     }
 
-    const deleteTx = db.transaction(() => {
+    withTransaction(db, "DEFERRED", () => {
       db.prepare("DELETE FROM photos WHERE client_id = ?").run(clientId);
       db.prepare("DELETE FROM prescriptions WHERE client_id = ?").run(clientId);
       db.prepare("DELETE FROM appointments WHERE client_id = ?").run(clientId);
@@ -157,8 +156,6 @@ export async function DELETE(
       db.prepare("DELETE FROM client_images WHERE client_id = ?").run(clientId);
       db.prepare("DELETE FROM clients WHERE id = ?").run(clientId);
     });
-
-    deleteTx();
 
     const assets = deleteClientAssets({
       clientId,

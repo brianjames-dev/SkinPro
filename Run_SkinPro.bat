@@ -4,6 +4,18 @@ chcp 65001 >nul
 
 cd /d "%~dp0src"
 
+where node >nul 2>&1
+if errorlevel 1 (
+  echo Install Node.js 24 LTS, then run npm ci in the src folder.
+  pause
+  exit /b 1
+)
+node scripts\check-node.cjs
+if errorlevel 1 (
+  pause
+  exit /b 1
+)
+
 set "URL="
 for /f %%T in ('powershell -NoProfile -Command "Get-Date -Format \"HH:mm:ss\""' ) do set "NOW=%%T"
 set "SPIN_BASE=[%NOW%]"

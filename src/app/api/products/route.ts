@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
+import { apiErrorResponse, readFormFields } from "@/lib/api/validation";
 import { ensureProductsTable } from "@/lib/api/ensureTables";
 
 export const runtime = "nodejs";
@@ -54,7 +55,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     ensureProductsTable();
-    const body = (await request.json()) as Record<string, unknown>;
+    const body = await readFormFields(request);
     const clientId = Number(body.client_id);
     const date = typeof body.date === "string" ? body.date.trim() : "";
     const product = typeof body.product === "string" ? body.product.trim() : "";
@@ -92,9 +93,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ product: entry }, { status: 201 });
   } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Unexpected error" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error);
   }
 }

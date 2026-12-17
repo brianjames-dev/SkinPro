@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { getDb } from "@/lib/db";
+import { withTransaction } from "@/lib/transaction";
 import { ensureShareTokensTable } from "@/lib/api/ensureTables";
 
 export type ShareTokenInfo = {
@@ -77,7 +78,7 @@ export const consumeShareToken = (token: string): ShareTokenInfo | null => {
   const db = getDb();
   const now = Date.now();
 
-  const consume = db.transaction(() => {
+  return withTransaction(db, "DEFERRED", () => {
     const row = db
       .prepare(
         "SELECT token, prescription_id, expires_at, used_at " +
@@ -102,8 +103,6 @@ export const consumeShareToken = (token: string): ShareTokenInfo | null => {
 
     return rowToInfo(row);
   });
-
-  return consume();
 };
 
 /** @deprecated Prefer consumeShareToken for single-use enforcement. */

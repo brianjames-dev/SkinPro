@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type { DatabaseSync } from "node:sqlite";
 import { getDb } from "@/lib/db";
 import { ensureClientNotesSchema } from "@/lib/clientNotesSchema";
 
@@ -49,7 +49,7 @@ export const ensureShareTokensTable = () => {
   ).run();
 };
 
-export const ensureCurrentPrescriptionColumn = (db: Database.Database) => {
+export const ensureCurrentPrescriptionColumn = (db: DatabaseSync) => {
   const columns = db
     .prepare("PRAGMA table_info(prescriptions)")
     .all() as { name?: string }[];
@@ -63,7 +63,7 @@ export const ensureCurrentPrescriptionColumn = (db: Database.Database) => {
 };
 
 export const ensureClientsStartDateColumn = (
-  db: Database.Database = getDb()
+  db: DatabaseSync = getDb()
 ) => {
   const columns = db
     .prepare("PRAGMA table_info(clients)")

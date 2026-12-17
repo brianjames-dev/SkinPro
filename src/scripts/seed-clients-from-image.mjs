@@ -1,7 +1,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import Database from "better-sqlite3";
+import { DatabaseSync } from "node:sqlite";
 
 const readJson = (filePath) => JSON.parse(fs.readFileSync(filePath, "utf8"));
 
@@ -234,7 +234,7 @@ const mockClients = [
 ];
 
 const dbPath = resolveDbPath();
-const db = new Database(dbPath);
+const db = new DatabaseSync(dbPath);
 
 const findExisting = db.prepare(
   "SELECT id FROM clients WHERE lower(email) = ? OR lower(full_name) = ?"
@@ -280,6 +280,7 @@ for (const client of mockClients) {
   inserted.push(client.full_name);
 }
 
+db.close();
 console.log(`[seed] Database: ${dbPath}`);
 console.log(`[seed] Inserted: ${inserted.length}`);
 if (inserted.length) {

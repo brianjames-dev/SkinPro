@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
+import { apiErrorResponse, type FieldValue, readFormFields } from "@/lib/api/validation";
 
 export const runtime = "nodejs";
 
@@ -64,8 +65,8 @@ export async function PUT(
       return NextResponse.json({ error: "Client not found" }, { status: 404 });
     }
 
-    const body = (await request.json()) as Record<string, unknown>;
-    const payload: Record<string, unknown> = {};
+    const body = await readFormFields(request);
+    const payload: Record<string, FieldValue> = {};
 
     for (const field of HEALTH_FIELDS) {
       if (Object.prototype.hasOwnProperty.call(body, field)) {
@@ -103,9 +104,6 @@ export async function PUT(
 
     return NextResponse.json({ health });
   } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Unexpected error" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error);
   }
 }

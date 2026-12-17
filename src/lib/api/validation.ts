@@ -17,6 +17,22 @@ export async function readObject(request: Request): Promise<Record<string, unkno
   return body as Record<string, unknown>;
 }
 
+export type FieldValue = string | number | null;
+
+// Only flat forms bind fields directly to SQLite. A leading object in a
+// positional parameter list would be interpreted as a named parameter map.
+export async function readFormFields(request: Request): Promise<Record<string, FieldValue>> {
+  const body = await readObject(request);
+  const fields: Record<string, FieldValue> = Object.create(null);
+  for (const [key, value] of Object.entries(body)) {
+    if (value !== null && typeof value !== "string" && typeof value !== "number") {
+      throw new ApiError(`${key} must be text, a number, or null.`);
+    }
+    fields[key] = value;
+  }
+  return fields;
+}
+
 export function positiveId(value: unknown, label = "id"): number {
   if ((typeof value !== "number" && typeof value !== "string") || !/^\d+$/.test(String(value))) throw new ApiError(`${label} must be a positive integer.`);
   const number = Number(value);

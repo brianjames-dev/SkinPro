@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
+import { apiErrorResponse, type FieldValue, readFormFields } from "@/lib/api/validation";
+import { withTransaction } from "@/lib/transaction";
 import fs from "fs";
 import path from "path";
 import { isPathWithin } from "@/lib/fileUtils";
@@ -57,7 +59,7 @@ export async function PATCH(
   }
 
   try {
-    const body = (await request.json()) as Record<string, unknown>;
+    const body = await readFormFields(request);
     const allowedFields = [
       "date",
       "type",
@@ -68,7 +70,7 @@ export async function PATCH(
     ] as const;
 
     const updates: string[] = [];
-    const values: unknown[] = [];
+    const values: FieldValue[] = [];
 
     for (const field of allowedFields) {
       if (Object.prototype.hasOwnProperty.call(body, field)) {
@@ -105,10 +107,7 @@ export async function PATCH(
 
     return NextResponse.json({ appointment });
   } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Unexpected error" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error);
   }
 }
 
@@ -182,14 +181,12 @@ export async function DELETE(
       }
     }
 
-    const deleteTx = db.transaction(() => {
+    withTransaction(db, "DEFERRED", () => {
       db.prepare("DELETE FROM photos WHERE appointment_id = ?").run(
         appointmentId
       );
       db.prepare("DELETE FROM appointments WHERE id = ?").run(appointmentId);
     });
-
-    deleteTx();
 
     return NextResponse.json({ ok: true, deletedPhotos: photoRows.length });
   } catch (error) {
